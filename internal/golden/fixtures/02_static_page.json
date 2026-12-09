@@ -1,0 +1,15 @@
+{
+  "name": "static_page",
+  "description": "identical response for every request: must never be flagged",
+  "default_body": "<html><body><h1>Shop</h1><ul><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li></ul><p>20 items found</p></body></html>",
+  "rules": [],
+  "expect_techniques": [],
+  "expect_none": [
+    "boolean-based blind",
+    "error-based",
+    "UNION query"
+  ],
+  "technique_flag": "BEU",
+  "level": 3,
+  "risk": 2
+}

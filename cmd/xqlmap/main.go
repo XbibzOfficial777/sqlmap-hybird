@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/xqlmap/xqlmap/internal/api"
 	"github.com/xqlmap/xqlmap/internal/cli"
 	"github.com/xqlmap/xqlmap/internal/kernel"
 	"github.com/xqlmap/xqlmap/internal/logx"
@@ -61,6 +63,9 @@ func run(argv []string) int {
 	if opts.Doctor {
 		return doDoctor(log, opts)
 	}
+	if opts.Serve != "" {
+		return doServe(log, opts)
+	}
 
 	if !opts.Silent {
 		log.Banner(cli.Version, kver)
@@ -101,6 +106,26 @@ func run(argv []string) int {
 		return 0
 	}
 	printSummary(log, rep, time.Since(start))
+	return 0
+}
+
+// doServe runs the REST API (sqlmapapi.py equivalent).
+func doServe(l *logx.Logger, o *cli.Options) int {
+	if !strings.Contains(o.Serve, ":") {
+		l.Critf("--server needs host:port, e.g. 127.0.0.1:8775")
+		return 2
+	}
+	if o.APIKey == "" && !strings.HasPrefix(o.Serve, "127.") && !strings.HasPrefix(o.Serve, "localhost") {
+		l.Warnf("API bound to a non-loopback address without --api-key: anyone on the network can drive it")
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	srv := api.New(o.APIKey, o.APITasks, l)
+	if err := srv.Serve(ctx, o.Serve); err != nil {
+		l.Critf("api: %v", err)
+		return 1
+	}
+	l.Infof("api stopped")
 	return 0
 }
 

@@ -136,11 +136,23 @@ install_go() {
 
 # ---------------------------------------------------------------- install path
 install_binary() {
-  local url="https://github.com/${REPO}/releases/download/v${VERSION}/xqlmap_${VERSION}_${GOOS}_${GOARCH}.tar.gz"
+  # Two artefacts are published per platform:
+  #   xqlmap_<ver>_<os>_<arch>.tar.gz        full engine (Rust kernel linked)
+  #   xqlmap_<ver>_<os>_<arch>_nocgo.tar.gz  portable, kernel-free fallback
+  local base="https://github.com/${REPO}/releases/download/v${VERSION}"
+  local name="xqlmap_${VERSION}_${GOOS}_${GOARCH}"
+  local url="$base/${name}.tar.gz"
+  local variant="full"
   say "downloading prebuilt binary"
   if ! curl -fsSL "$url" -o /tmp/xqlmap.tgz 2>/dev/null; then
-    warn "prebuilt binary not available for ${GOOS}/${GOARCH}"
-    return 1
+    variant="portable"
+    url="$base/${name}_nocgo.tar.gz"
+    if ! curl -fsSL "$url" -o /tmp/xqlmap.tgz 2>/dev/null; then
+      warn "no prebuilt binary for ${GOOS}/${GOARCH} (tried full and portable)"
+      return 1
+    fi
+    warn "using the portable build: detection is functional, but the Rust kernel"
+    warn "(tamper/WAF/SQL engine) is unavailable. For full speed: ./install.sh --from-source"
   fi
   rm -rf /tmp/xqlmap-extract && mkdir -p /tmp/xqlmap-extract
   tar -C /tmp/xqlmap-extract -xzf /tmp/xqlmap.tgz
@@ -149,7 +161,7 @@ install_binary() {
   [[ -n "$bin" ]] || { warn "archive did not contain the binary"; return 1; }
   install -d "$BINDIR"
   install -m 0755 "$bin" "$BINDIR/xqlmap"
-  ok "installed $BINDIR/xqlmap"
+  ok "installed $BINDIR/xqlmap ($variant build)"
 }
 
 build_from_source() {
@@ -223,6 +235,8 @@ export PATH="$BINDIR:$PATH"
 say "verifying installation"
 if "$BINDIR/xqlmap" --selftest >/dev/null 2>&1; then
   ok "kernel linked and self-test passed"
+elif "$BINDIR/xqlmap" --version 2>/dev/null | grep -q "kernel unlinked"; then
+  warn "portable build installed (no Rust kernel). Re-run with --from-source for the full engine."
 else
   warn "self-test failed — run: xqlmap --doctor"
 fi

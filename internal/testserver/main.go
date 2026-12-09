@@ -16,10 +16,24 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// MySQL treats /*!50000KEYWORD*/ as an *executable* comment: the contents are
+// part of the statement. Emulating that here lets the inline-query engine be
+// tested for real instead of being taken on trust.
+var (
+	reVersioned = regexp.MustCompile(`/\*!\d*([^*]*?)\*/`)
+	reBlockCmt  = regexp.MustCompile(`/\*[^*]*\*/`)
+)
+
+func mysqlExpand(in string) string {
+	out := reVersioned.ReplaceAllString(in, "$1 ")
+	return reBlockCmt.ReplaceAllString(out, " ")
+}
 
 func main() {
 	mux := http.NewServeMux()
@@ -42,6 +56,24 @@ func product(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if id == "" {
 		id = "1"
+	}
+	id = mysqlExpand(id)
+
+	// Stacked queries: the driver executes the second statement and the app
+	// renders its single-column result.
+	if i := strings.Index(strings.ToUpper(id), "'; SELECT"); i >= 0 {
+		rest := id[i+9:]
+		rest = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), "--"))
+		if j := strings.Index(rest, "--"); j >= 0 {
+			rest = rest[:j]
+		}
+		val := strings.Trim(strings.TrimSpace(rest), "'")
+		if strings.Contains(strings.ToUpper(val), "SLEEP") {
+			time.Sleep(3 * time.Second)
+			val = ""
+		}
+		fmt.Fprint(w, page("Products", fmt.Sprintf(`<ul><li>Widget A — $9</li></ul><!-- stacked:%s -->`, val)))
+		return
 	}
 	// --- emulated back end -------------------------------------------------
 	if strings.Contains(strings.ToLower(id), "sleep(") {

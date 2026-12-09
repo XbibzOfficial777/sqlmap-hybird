@@ -50,6 +50,13 @@ char* xk_probe_verdict(const char* json);
 char* xk_diff(const char* json);
 char* xk_blind_extract(xk_ctx* ctx, const char* json);
 char* xk_time_oracle(const char* json);
+char* xk_sql_lex(const char* json);
+char* xk_sql_parse(const char* json);
+char* xk_sql_rewrite(const char* json);
+char* xk_sql_payloads(const char* json);
+char* xk_sql_fingerprint(const char* json);
+char* xk_sql_union_align(const char* json);
+char* xk_sql_metadata(const char* json);
 */
 import "C"
 
@@ -443,4 +450,200 @@ func TamperCustomList() ([]CustomRule, error) {
 	}
 	err := json.Unmarshal([]byte(C.GoString(p)), &v)
 	return v.Rules, err
+}
+
+// ---------------------------------------------------------------- SQL front end
+
+// Token is one lexed SQL token.
+type Token struct {
+	Kind  string `json:"kind"`
+	Text  string `json:"text"`
+	Start int    `json:"start"`
+	End   int    `json:"end"`
+}
+
+// LexSQL returns the token stream plus a normalized form.
+func LexSQL(sql string, includeWS bool) ([]Token, string, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_sql_lex(in) }, map[string]any{"sql": sql, "include_ws": includeWS})
+	if err != nil {
+		return nil, "", err
+	}
+	var v struct {
+		Tokens     []Token `json:"tokens"`
+		Normalized string  `json:"normalized"`
+		Error      string  `json:"error"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, "", err
+	}
+	if v.Error != "" {
+		return nil, "", errors.New(v.Error)
+	}
+	return v.Tokens, v.Normalized, nil
+}
+
+// ParsedSQL is the structural summary of a statement.
+type ParsedSQL struct {
+	OK         bool     `json:"ok"`
+	Statement  string   `json:"statement"`
+	Arity      int      `json:"arity"`
+	Distinct   bool     `json:"distinct"`
+	Tables     []string `json:"tables"`
+	WhereCols  []string `json:"where_columns"`
+	HasWhere   bool     `json:"has_where"`
+	WhereDepth int      `json:"where_depth"`
+	OrderBy    int      `json:"order_by"`
+	Limit      string   `json:"limit"`
+	Union      bool     `json:"union"`
+	UnionAll   bool     `json:"union_all"`
+	Normalized string   `json:"normalized"`
+	Error      string   `json:"error"`
+}
+
+// ParseSQL parses a statement. A parse error is returned as (nil, nil) with the
+// error text so callers can fall back to the token path.
+func ParseSQL(sql string) (*ParsedSQL, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_sql_parse(in) }, map[string]any{"sql": sql})
+	if err != nil {
+		return nil, err
+	}
+	var v ParsedSQL
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	if v.Error != "" {
+		return &v, errors.New(v.Error)
+	}
+	return &v, nil
+}
+
+// RewriteOpts controls structural payload rewriting.
+type RewriteOpts struct {
+	KeywordCase      string `json:"keyword_case,omitempty"`
+	CommentSpaces    bool   `json:"comment_spaces,omitempty"`
+	CommentStyle     string `json:"comment_style,omitempty"`
+	VersionedComment bool   `json:"versioned_comments,omitempty"`
+	VersionNumber    string `json:"version_number,omitempty"`
+	SplitStrings     bool   `json:"split_strings,omitempty"`
+	HexStrings       bool   `json:"hex_strings,omitempty"`
+	DBMS             string `json:"dbms,omitempty"`
+	CollapseWS       bool   `json:"collapse_ws,omitempty"`
+}
+
+// RewriteResult is the output of a structural rewrite.
+type RewriteResult struct {
+	SQL               string `json:"sql"`
+	Tokens            int    `json:"tokens"`
+	KeywordsRewritten int    `json:"keywords_rewritten"`
+	LiteralsUntouched int    `json:"literals_untouched"`
+	CommentsRemoved   int    `json:"comments_removed"`
+}
+
+// RewriteSQL rewrites payload SQL without touching string literals.
+func RewriteSQL(sql string, o RewriteOpts) (*RewriteResult, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_sql_rewrite(in) }, map[string]any{"sql": sql, "opts": o})
+	if err != nil {
+		return nil, err
+	}
+	var v RewriteResult
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// GeneratedPayload is one structurally generated payload.
+type GeneratedPayload struct {
+	Family       string `json:"family"`
+	DBMS         string `json:"dbms"`
+	SQL          string `json:"sql"`
+	Template     string `json:"template"`
+	Risk         int    `json:"risk"`
+	NeedsColumns bool   `json:"needs_columns"`
+	Comment      string `json:"comment"`
+}
+
+// SQLPayloads generates the payload set for a DBMS at a risk level.
+func SQLPayloads(dbms string, risk, delaySecs int) ([]GeneratedPayload, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_sql_payloads(in) }, map[string]any{
+		"dbms": dbms, "risk": risk, "delay_secs": delaySecs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var v struct {
+		Payloads []GeneratedPayload `json:"payloads"`
+		Error    string             `json:"error"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	if v.Error != "" {
+		return nil, errors.New(v.Error)
+	}
+	return v.Payloads, nil
+}
+
+// FingerprintDBMS identifies the back end from free text (banner or error).
+func FingerprintDBMS(text string) (dbms, version string, found bool, err error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_sql_fingerprint(in) }, map[string]any{"text": text})
+	if err != nil {
+		return "", "", false, err
+	}
+	var v struct {
+		Found   bool   `json:"found"`
+		DBMS    string `json:"dbms"`
+		Version string `json:"version"`
+		Error   string `json:"error"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return "", "", false, err
+	}
+	if v.Error != "" {
+		return "", "", false, errors.New(v.Error)
+	}
+	return v.DBMS, v.Version, v.Found, nil
+}
+
+// UnionAlign builds the ORDER BY ladder and a UNION column list.
+func UnionAlign(maxCols, markerCol int, marker string) (ladder []string, nulls string, err error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_sql_union_align(in) }, map[string]any{
+		"max_columns": maxCols, "marker_col": markerCol, "marker": marker,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	var v struct {
+		Ladder []string `json:"order_by_ladder"`
+		Nulls  string   `json:"union_nulls"`
+		Error  string   `json:"error"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, "", err
+	}
+	if v.Error != "" {
+		return nil, "", errors.New(v.Error)
+	}
+	return v.Ladder, v.Nulls, nil
+}
+
+// MetadataQuery builds a dialect-correct enumeration query.
+func MetadataQuery(kind, dbms, scope, table string) (string, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_sql_metadata(in) }, map[string]any{
+		"kind": kind, "dbms": dbms, "scope": scope, "table": table,
+	})
+	if err != nil {
+		return "", err
+	}
+	var v struct {
+		Query string `json:"query"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return "", err
+	}
+	if v.Error != "" {
+		return "", errors.New(v.Error)
+	}
+	return v.Query, nil
 }

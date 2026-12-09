@@ -30,8 +30,19 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu gcc-mingw-w64-x86-64 musl-tools
       - name: Stage kernels
         run: ./scripts/build-kernel.sh all
-      - name: Build binaries
+      - name: Build binaries (kernel linked)
         run: ./scripts/build-all.sh
+      - name: Build portable binaries (no cgo, kernel-free)
+        run: |
+          set -e
+          for t in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64"; do
+            set -- $t
+            name="xqlmap_${GITHUB_REF_NAME#v}_$1_$2_nocgo"
+            mkdir -p "dist/$name"
+            bin=xqlmap; [ "$1" = windows ] && bin=xqlmap.exe
+            CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w" -o "dist/$name/$bin" ./cmd/xqlmap
+            ( cd dist && tar -czf "$name.tar.gz" -C "$name" "$bin" && rm -rf "$name" )
+          done
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*.tar.gz

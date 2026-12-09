@@ -71,15 +71,26 @@ func New(o *cli.Options) (*Client, error) {
 		MinVersion:         tls.VersionTLS12,
 	}
 	var p func(*http.Request) (*url.URL, error)
+	var dial func(context.Context, string, string) (net.Conn, error)
+	timeout := time.Duration(o.TimeoutMS) * time.Millisecond
 	if o.Proxy != "" {
-		pu, err := url.Parse(o.Proxy)
+		scheme, httpProxy, socksDial, err := ParseProxy(o.Proxy, timeout)
 		if err != nil {
-			return nil, fmt.Errorf("bad proxy: %w", err)
+			return nil, err
 		}
-		if strings.HasPrefix(o.Proxy, "socks5") {
-			return nil, errors.New("socks5 proxies are not supported in this build; use an HTTP proxy")
+		switch scheme {
+		case "http", "https":
+			if o.ProxyUser != "" {
+				user, pass, ok := strings.Cut(o.ProxyUser, ":")
+				if !ok {
+					return nil, errors.New("--proxy-user must be user:pass")
+				}
+				httpProxy.User = url.UserPassword(user, pass)
+			}
+			p = http.ProxyURL(httpProxy)
+		case "socks5", "socks5h":
+			dial = socksDial
 		}
-		p = http.ProxyURL(pu)
 	}
 	tr := &http.Transport{
 		Proxy:                 p,
@@ -91,10 +102,12 @@ func New(o *cli.Options) (*Client, error) {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   time.Duration(o.TimeoutMS) * time.Millisecond,
 		ExpectContinueTimeout: 1 * time.Second,
-		DialContext: (&net.Dialer{
-			Timeout:   time.Duration(o.TimeoutMS) * time.Millisecond,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if dial != nil {
+				return dial(ctx, network, addr)
+			}
+			return (&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
+		},
 		DisableCompression: false,
 	}
 	hc := &http.Client{

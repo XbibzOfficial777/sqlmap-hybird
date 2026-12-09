@@ -1,0 +1,27 @@
+{
+  "name": "boolean_differential",
+  "description": "classic true/false length differential",
+  "default_body": "<html><body><h1>Shop</h1><ul><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li></ul><p>20 items found</p></body></html>",
+  "rules": [
+    {
+      "contains": "AND 1=2",
+      "status": 200,
+      "body": "<html><body><h1>Shop</h1><p>No products found.</p></body></html>"
+    },
+    {
+      "contains": "AND 1=2",
+      "status": 200,
+      "body": "<html><body><h1>Shop</h1><p>No products found.</p></body></html>"
+    },
+    {
+      "contains": "AND 1=2",
+      "status": 200,
+      "body": "<html><body><h1>Shop</h1><p>No products found.</p></body></html>"
+    }
+  ],
+  "expect_techniques": [
+    "boolean-based blind"
+  ],
+  "expect_none": [],
+  "technique_flag": "B"
+}

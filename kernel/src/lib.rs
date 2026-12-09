@@ -12,6 +12,7 @@ pub mod blind;
 pub mod ffi;
 pub mod param;
 pub mod probe;
+pub mod sql;
 pub mod tamper;
 pub mod waf;
 
@@ -23,7 +24,7 @@ pub extern "C" fn xk_version() -> *mut std::os::raw::c_char {
         serde_json::json!({
             "name": "xqlmap-kernel",
             "version": KERNEL_VERSION,
-            "modules": ["tamper","blind","waf","param","probe"],
+            "modules": ["tamper","blind","waf","param","probe","sql"],
         })
         .to_string(),
     )

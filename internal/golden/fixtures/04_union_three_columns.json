@@ -1,0 +1,23 @@
+{
+  "name": "union_three_columns",
+  "description": "3-column UNION reflects a marker",
+  "default_body": "<html><body><h1>Shop</h1><ul><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li></ul><p>20 items found</p></body></html>",
+  "rules": [
+    {
+      "contains": "ORDER BY 4",
+      "status": 500,
+      "body": "<html>Unknown column '4' in 'order clause'</html>"
+    },
+    {
+      "contains": "ORDER BY 4",
+      "status": 500,
+      "body": "<html>Unknown column '4' in 'order clause'</html>"
+    }
+  ],
+  "expect_techniques": [
+    "UNION query"
+  ],
+  "expect_none": [],
+  "technique_flag": "U",
+  "level": 3
+}

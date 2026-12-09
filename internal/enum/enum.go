@@ -117,14 +117,6 @@ func (e *Enumerator) Run(ctx context.Context, f detect.Finding) (*Enumeration, e
 	if name, err := get(d.current); err == nil && name != "" {
 		out.Extra["current_database"] = name
 	}
-	if e.Opts.EnumDBS {
-		v, err := get(d.databases)
-		if err != nil {
-			return out, fmt.Errorf("database enumeration failed: %w", err)
-		}
-		out.Databases = splitClean(v)
-		e.Log.Infof("databases: %s", strings.Join(out.Databases, ", "))
-	}
 	scope := e.Opts.DB
 	if scope == "" {
 		scope = out.Extra["current_database"]
@@ -132,9 +124,16 @@ func (e *Enumerator) Run(ctx context.Context, f detect.Finding) (*Enumeration, e
 	if scope == "" {
 		scope = "public"
 	}
+	if e.Opts.EnumDBS {
+		v, err := get(query("databases", d.dbms, scope, ""))
+		if err != nil {
+			return out, fmt.Errorf("database enumeration failed: %w", err)
+		}
+		out.Databases = splitClean(v)
+		e.Log.Infof("databases: %s", strings.Join(out.Databases, ", "))
+	}
 	if e.Opts.EnumTables || e.Opts.EnumColumns || e.Opts.Dump {
-		q := strings.ReplaceAll(d.tables, "%s", scope)
-		v, err := get(q)
+		v, err := get(query("tables", d.dbms, scope, ""))
 		if err != nil {
 			return out, fmt.Errorf("table enumeration failed: %w", err)
 		}
@@ -142,8 +141,7 @@ func (e *Enumerator) Run(ctx context.Context, f detect.Finding) (*Enumeration, e
 		e.Log.Infof("tables in %s: %s", scope, strings.Join(out.Tables, ", "))
 	}
 	if (e.Opts.EnumColumns || e.Opts.Dump) && e.Opts.Table != "" {
-		q := strings.ReplaceAll(d.columns, "%s", e.Opts.Table)
-		v, err := get(q)
+		v, err := get(query("columns", d.dbms, scope, e.Opts.Table))
 		if err != nil {
 			return out, fmt.Errorf("column enumeration failed: %w", err)
 		}
@@ -311,4 +309,22 @@ func abs(n int) int {
 		return -n
 	}
 	return n
+}
+
+// query asks the Rust metadata grammar for a dialect-correct statement, falling
+// back to the compiled-in table if the kernel is unavailable.
+func query(kind, dbms, scope, table string) string {
+	if q, err := kernel.MetadataQuery(kind, dbms, scope, table); err == nil && q != "" {
+		return q
+	}
+	d := dialectFor(dbms)
+	switch kind {
+	case "databases":
+		return d.databases
+	case "tables":
+		return strings.ReplaceAll(d.tables, "%s", scope)
+	case "columns":
+		return strings.ReplaceAll(d.columns, "%s", table)
+	}
+	return ""
 }

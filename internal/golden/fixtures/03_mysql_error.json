@@ -1,0 +1,17 @@
+{
+  "name": "mysql_error_leak",
+  "description": "quote leaks a MySQL syntax error",
+  "default_body": "<html><body><h1>Shop</h1><ul><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li><li>Widget A - $9.99</li></ul><p>20 items found</p></body></html>",
+  "rules": [
+    {
+      "contains": "1'",
+      "status": 500,
+      "body": "<html><body><b>You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ''' at line 1</b></body></html>"
+    }
+  ],
+  "expect_techniques": [
+    "error-based"
+  ],
+  "expect_none": [],
+  "technique_flag": "E"
+}

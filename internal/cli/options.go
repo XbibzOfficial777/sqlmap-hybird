@@ -39,6 +39,7 @@ type Options struct {
 	TimeoutMS    int
 	Retries      int
 	Proxy        string
+	ProxyUser    string // --proxy-user user:pass
 	FollowRedir  bool
 	Insecure     bool
 
@@ -68,6 +69,10 @@ type Options struct {
 	SessionFile string
 	Flush       bool
 	ConfigFile  string
+
+	Serve    string // --server host:port: run the REST API
+	APIKey   string // --api-key: bearer token required in API mode
+	APITasks int    // --api-tasks: max concurrent tasks
 
 	ShowHelp    bool
 	ShowVersion bool
@@ -123,7 +128,8 @@ func specs() []spec {
 		{"delay", "", "int", nil, "Delay between requests in ms"},
 		{"timeout", "", "int", nil, "Request timeout in ms"},
 		{"retries", "", "int", nil, "Retries per request"},
-		{"proxy", "", "string", nil, "HTTP/SOCKS proxy"},
+		{"proxy", "", "string", nil, "http/https/socks5/socks5h proxy URL"},
+		{"proxy-user", "", "string", nil, "Proxy credentials user:pass"},
 		{"follow-redirects", "", "bool", nil, "Follow redirects"},
 		{"insecure", "", "bool", nil, "Skip TLS verification"},
 		{"auto", "", "bool", nil, "Fully automated v3.0 mode"},
@@ -149,6 +155,9 @@ func specs() []spec {
 		{"config", "", "string", nil, "Config file (key = value)"},
 		{"help", "h", "bool", nil, "Show help"},
 		{"version", "", "bool", nil, "Show version"},
+		{"server", "", "string", nil, "Run the REST API on host:port (e.g. 127.0.0.1:8775)"},
+		{"api-key", "", "string", nil, "Require this bearer token for API calls"},
+		{"api-tasks", "", "int", nil, "Max concurrent API tasks (default 4)"},
 		{"selftest", "", "bool", nil, "Run engine self-test"},
 		{"doctor", "", "bool", nil, "Check environment and kernel"},
 	}
@@ -217,6 +226,8 @@ func Parse(argv []string) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { return setInt(&o.Retries, v, 0, 20) }
 		case "proxy":
 			sp[i].apply = func(o *Options, v string) error { o.Proxy = v; return nil }
+		case "proxy-user":
+			sp[i].apply = func(o *Options, v string) error { o.ProxyUser = v; return nil }
 		case "follow-redirects":
 			sp[i].apply = func(o *Options, v string) error { o.FollowRedir = truthy(v); return nil }
 		case "insecure":
@@ -267,6 +278,12 @@ func Parse(argv []string) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { o.ShowHelp = truthy(v); return nil }
 		case "version":
 			sp[i].apply = func(o *Options, v string) error { o.ShowVersion = truthy(v); return nil }
+		case "server":
+			sp[i].apply = func(o *Options, v string) error { o.Serve = v; return nil }
+		case "api-key":
+			sp[i].apply = func(o *Options, v string) error { o.APIKey = v; return nil }
+		case "api-tasks":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.APITasks, v, 1, 64) }
 		case "selftest":
 			sp[i].apply = func(o *Options, v string) error { o.SelfTest = truthy(v); return nil }
 		case "doctor":
@@ -340,7 +357,7 @@ func truthy(v string) bool {
 
 // Validate checks the invariants the rest of the engine relies on.
 func (o *Options) Validate() error {
-	if o.ShowHelp || o.ShowVersion || o.SelfTest || o.Doctor {
+	if o.ShowHelp || o.ShowVersion || o.SelfTest || o.Doctor || o.Serve != "" {
 		return nil
 	}
 	if o.URL == "" && len(o.URLs) == 0 && !o.Spider {
@@ -392,7 +409,8 @@ TARGET
   --method=METHOD          HTTP method (auto POST when --data is set)
   -H, --header="K: V"      extra header (repeatable)
   --random-agent           rotate a realistic User-Agent
-  --proxy=URL              HTTP/SOCKS proxy
+  --proxy=URL              http:// · https:// · socks5:// · socks5h:// proxy
+  --proxy-user=USER:PASS   proxy credentials
   --timeout=MS             per-request timeout (default 15000)
   --retries=N              retries with exponential backoff (default 3)
   --threads=N              concurrency (default 10)
@@ -426,6 +444,11 @@ OUTPUT
   -v, --verbose=0..6       verbosity
   --session-file=PATH      session store
   --flush                  wipe session first
+
+API
+  --server=HOST:PORT       run the REST API (sqlmapapi-style task lifecycle)
+  --api-key=TOKEN          require this bearer token
+  --api-tasks=N            concurrent task slots (default 4)
 
 MISC
   --selftest               verify the Rust kernel link

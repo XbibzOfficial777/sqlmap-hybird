@@ -88,6 +88,38 @@ func TestIntegrationUnion(t *testing.T) {
 	requireFinding(t, rep, "UNION query")
 }
 
+func TestIntegrationStacked(t *testing.T) {
+	base := startTarget(t)
+	rep := runScan(t, base+"/product?id=1", func(o *cli.Options) {
+		o.Technique = "S"
+		o.Risk = 3
+	})
+	requireFinding(t, rep, "stacked queries")
+}
+
+func TestIntegrationInline(t *testing.T) {
+	base := startTarget(t)
+	rep := runScan(t, base+"/product?id=1", func(o *cli.Options) {
+		o.Technique = "Q"
+		o.Level = 3
+		o.Risk = 2
+	})
+	requireFinding(t, rep, "inline query")
+}
+
+func TestIntegrationTimeBlind(t *testing.T) {
+	if testing.Short() {
+		t.Skip("time-based detection waits for real delays")
+	}
+	base := startTarget(t)
+	rep := runScan(t, base+"/product?id=1", func(o *cli.Options) {
+		o.Technique = "T"
+		o.Level = 2
+		o.Risk = 2
+	})
+	requireFinding(t, rep, "time-based blind")
+}
+
 func TestIntegrationCleanPageNoFalsePositive(t *testing.T) {
 	base := startTarget(t)
 	rep := runScan(t, base+"/clean?id=1", func(o *cli.Options) {

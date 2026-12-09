@@ -92,6 +92,60 @@ xqlmap -u "http://target/p?id=1" --json --output-dir out/  # machine output
 xqlmap --selftest ; xqlmap --doctor ; xqlmap --help
 ```
 
+### SQL engine (structural, not string replace)
+
+`--tamper` accepts both classic tamper scripts and **structural strategies**,
+which rewrite the payload token by token and therefore never corrupt a string
+literal or an executable comment:
+
+```bash
+xqlmap -u "http://t/p?id=1" --tamper=struct:spaces,struct:case     # /**/ + random case
+xqlmap -u "http://t/p?id=1" --tamper=struct:versioned              # /*!50000SELECT*/
+xqlmap -u "http://t/p?id=1" --tamper=struct:hex,struct:split       # literal obfuscation
+xqlmap -u "http://t/p?id=1" --tamper=space2comment,struct:case     # mix both worlds
+```
+
+| Strategy | Effect | Safe on literals |
+|---|---|---|
+| `struct:spaces` | space → `/**/` (rotating forms) | ✅ |
+| `struct:spaces-hash` / `-dash` | space → `#
+` / `--
+` | ✅ |
+| `struct:case` / `:upper` / `:lower` | keyword re-casing | ✅ |
+| `struct:versioned` | `/*!50000KEYWORD*/` | ✅ |
+| `struct:hex` | `'AB'` → `0x4142` | ✅ (skips escapes) |
+| `struct:split` | `'abcd'` → `CONCAT('ab','cd')` | ✅ |
+| `struct:collapse` | normalise whitespace | ✅ |
+
+### REST API (sqlmapapi equivalent)
+
+```bash
+xqlmap --server 127.0.0.1:8775 --api-key secret --api-tasks 4
+```
+
+```bash
+TID=$(curl -s -H "Authorization: Bearer secret" -X POST localhost:8775/task/new | jq -r .taskid)
+curl -s -H "Authorization: Bearer secret" -X POST      -d '{"url":"http://target/p?id=1","level":3,"risk":3,"technique":"BEUSTQ"}'      localhost:8775/task/$TID/option
+curl -s -H "Authorization: Bearer secret" -X POST localhost:8775/task/$TID/start
+curl -s -H "Authorization: Bearer secret" localhost:8775/task/$TID/status   # running|terminated
+curl -s -H "Authorization: Bearer secret" localhost:8775/task/$TID/data     # incremental
+```
+
+Endpoints: `/version` `/health` `POST /task/new` `/task/{id}/option`
+`/task/{id}/start` `/task/{id}/stop` `/task/{id}/status` `/task/{id}/data`
+`/task/{id}/log` `/task/{id}/report` `DELETE /task/{id}/delete`.
+
+### Proxies
+
+```bash
+xqlmap -u "http://t/p?id=1" --proxy http://proxy:8080 --proxy-user user:pass
+xqlmap -u "http://t/p?id=1" --proxy socks5://127.0.0.1:1080 --proxy-user user:pass
+xqlmap -u "http://t/p?id=1" --proxy socks5h://127.0.0.1:1080   # remote DNS
+```
+
+SOCKS5 (RFC 1928) and user/pass auth (RFC 1929) are implemented in-tree, so every
+byte leaving the process is auditable — no third-party proxy library.
+
 ### Techniques
 
 | Flag | Technique | Notes |
@@ -99,9 +153,9 @@ xqlmap --selftest ; xqlmap --doctor ; xqlmap --help
 | `B` | boolean-based blind | boundary matrix (7 shapes) scored natively, re-confirmed before reporting |
 | `E` | error-based | 10 DBMS signature families, compiled once |
 | `U` | UNION | `ORDER BY` column counting + marker reflection proof |
-| `S` | stacked queries | payload set present, needs `--risk 2` |
+| `S` | stacked queries | second statement must render a marker (`--risk 2`) |
 | `T` | time-based blind | 6 DBMS delay payloads + Welch t-test (needs ≥2 of 3 probes to fire) |
-| `Q` | inline | present |
+| `Q` | inline | marker must appear **only** via executable-comment syntax |
 
 ### v3.0 features, preserved
 
@@ -162,7 +216,12 @@ internal/
   scan/                the pipeline + report writer
   session/             resumable JSON session store
   kernel/              cgo binding + xk_* ABI + no-cgo stub
-kernel/src/            Rust: ffi · tamper · blind · waf · param · probe
+kernel/src/            Rust: sql (lexer/parser/rewriter/payloads) · ffi ·
+                       tamper · blind · waf · param · probe
+internal/obfuscate/    structural strategy chains (--tamper=struct:*)
+internal/payload/      resolved payload sets per dialect/risk
+internal/api/          REST task lifecycle
+internal/golden/       recorded fixtures + regression harness
 internal/testserver/   deliberately vulnerable local target (tests only)
 ```
 
@@ -191,6 +250,8 @@ asserts:
 - ✅ error-based found, DBMS identified as MySQL
 - ✅ UNION found after `ORDER BY` column discovery
 - ✅ time-based found (delay confirmed with 2-of-3 hits + t-test)
+- ✅ stacked queries found (second statement rendered a marker)
+- ✅ inline query found (marker appeared *only* with executable-comment syntax)
 - ✅ **no findings on `/clean?id=1` at `--level 3 --risk 3`** (false-positive control)
 
 ---
@@ -199,6 +260,9 @@ asserts:
 
 Only test systems you own or have written authorisation to test. Unauthorised
 scanning is illegal in most jurisdictions.
+
+Full architecture notes: [`ARCHITECTURE.md`](ARCHITECTURE.md) · migration report:
+[`MIGRATION.md`](MIGRATION.md).
 
 xqlmap is a derivative work of [sqlmap](https://sqlmap.org) (GPLv2) and is
 therefore licensed **GPLv2** — see `LICENSE` and `LICENSE-GPL2`.

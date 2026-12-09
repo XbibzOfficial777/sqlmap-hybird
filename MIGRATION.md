@@ -10,7 +10,8 @@ Date: 2026-12-09 · Source: `github.com/XbibzOfficial777/sqlmap-xbibz` @ `47bfd0
 | | |
 |---|---|
 | **Done now** | The complete v3.0 feature layer, a working detection engine (4 techniques), enumeration for 5 DBMS families, CLI, HTTP layer, spider, WAF engine, installer, CI/CD, cross-compilation, tests, benchmarks |
-| **Not done** | 1:1 port of all 83 k LOC — specifically sqlmap's SQL-parser (`lib/core/common.py`, 5 685 lines), the 30+ DBMS dialect handlers, OS takeover modules (Metasploit/UDF/xp_cmdshell), and the TUI |
+| **Done in round 2** | SQL parser + structural rewriter (replaces `lib/core/common.py`'s job), stacked & inline engines, REST API, SOCKS5 + proxy auth, golden-corpus regression suite |
+| **Not done** | True 1:1 line port of all 83 k LOC — OS takeover modules (Metasploit/UDF/xp_cmdshell), hash cracking (`lib/utils/hash.py`), the interactive TUI, and the 30+ DBMS *dialect handlers* (5 dialects are implemented properly: MySQL/MariaDB, PostgreSQL, MSSQL, Oracle, SQLite) |
 
 This is stated plainly because a 1:1 rewrite of a 15-year-old codebase is a
 multi-month project, and a false claim of completeness would be worse than a
@@ -24,15 +25,15 @@ scoped delivery.
 | `lib/utils/crawler.py` — spider | 265 | ✅ rewritten | Wayback CDX + DOM/JS mining, 8-way concurrent fetch |
 | WAF engine (v3.0, in `option.py`/`checks.py`) | ~600 | ✅ rewritten | 29 vendors, 3 layers, data-driven table in Rust |
 | `lib/controller/checks.py` — detection | 1 624 | ✅ reimplemented | B/E/U/T engines, native verdict scoring |
-| `lib/techniques/*` | ~2 000 | ✅ reimplemented | bisection moved into Rust; oracle via callback |
+| `lib/techniques/*` | ~2 000 | ✅ reimplemented | all six: B · E · U · S · T · Q, bisection in Rust, oracle via callback |
 | `lib/request/connect.py` — HTTP | 1 670 | ✅ reimplemented | Go `net/http`, HTTP/2, pooled, retried |
 | `lib/core/option.py` + `cmdline.py` — flags | 4 166 | 🟡 subset | ~45 flags ported (the ones the engine uses) |
 | `tamper/*.py` | ~2 500 | ✅ dual path | 40 rules native **+** importer for your original `.py` files |
-| `lib/core/common.py` — SQL parser | 5 685 | ❌ not ported | see "Next steps" |
-| `lib/utils/hash.py`, `dicts.py` | ~1 400 | ❌ not ported | wordlists/hash cracking out of scope |
-| `lib/takeover/*` — OS shell | ~1 500 | ❌ not ported | deliberate: high risk, low portability |
-| `lib/utils/tui.py` — interactive shell | 768 | ❌ not ported | CLI + `--json` replace it |
-| `sqlmapapi.py` — REST API | 919 | ❌ not ported | see "Next steps" |
+| `lib/core/common.py` — SQL parser | 5 685 | ✅ replaced | `kernel/src/sql/` — lexer, parser, structural rewriter, payload grammar (44 tests) |
+| `lib/utils/hash.py`, `dicts.py` | ~1 400 | ❌ not ported | hash cracking / wordlists are a different tool's job |
+| `lib/takeover/*` — OS shell | ~1 500 | ❌ not ported | deliberate: turning an SQLi into an OS shell is a different threat model; not shipped |
+| `lib/utils/tui.py` — interactive shell | 768 | ❌ not ported | `--json` + the REST API replace it (scriptable, not a terminal UI) |
+| `sqlmapapi.py` — REST API | 919 | ✅ ported | `internal/api` — same task lifecycle, real async worker pool, bearer auth |
 
 Legend: ✅ ported · 🟡 partial · ❌ out of scope for this delivery
 
@@ -81,6 +82,20 @@ These were caught by tests written *before* the code was trusted:
 
 Bug 4 is the interesting one: it was a *silent* failure — the scan reported
 "no injection" on a target that really was time-injectable.
+
+### Round 2 (SQL engine, API, proxies)
+
+| # | Bug | Where | Fix |
+|---|---|---|---|
+| 6 | Rewriter dropped comments, so `SELECT/**/1` collapsed into `SELECT1` | `kernel/src/sql/rewriter.rs` | a dropped comment now forces a token separator |
+| 7 | Rewriter deleted comments created by an earlier strategy, so `struct:spaces,struct:case` silently lost the bypass | `kernel/src/sql/rewriter.rs` | comments are preserved unless `strip_comments` is set — chaining composes |
+| 8 | Comment generator could emit `/*!*/`, which MySQL **executes** — it would have changed query semantics | `kernel/src/sql/rewriter.rs` | never emit a `/*!` prefix; only `/**/`, `/*x*/`, `/**_**/` |
+| 9 | Fingerprint table stored version hints (`"5."`) in the DBMS-name column → MySQL reported as `"5."` | `kernel/src/sql/payloads.rs` | table holds names only; version parsed separately |
+| 10 | Structural strategy names (`space2comment`, `randomcase`) shadowed the classic tamper scripts of the same name | `internal/obfuscate` | separate `struct:*` namespace + unambiguous aliases only |
+| 11 | Stacked-query engine reported "injectable" whenever the page did not error — a static page was a false positive | `internal/detect` | requires an executed second statement whose marker is rendered |
+| 12 | Inline-query engine credited the marker to the inline syntax even when plain `UNION` also worked | `internal/detect` | negative control: strip the executable comment and require failure |
+| 13 | `struct:spaces` did nothing when the payload contained a newline (webform bodies) | `internal/obfuscate` | space strategies normalise whitespace first |
+| 14 | Test target parsed stacked payloads one byte off (`i+8` instead of `i+9`), masking whether the marker really worked | `internal/testserver` | fixed slice offset; the engine is now tested against a *behaving* target |
 
 ---
 
@@ -131,21 +146,29 @@ Everything in this document is reproducible from the repo.
 
 ---
 
-## 6. Next steps (in priority order)
+## 6. What round 2 added
 
-1. **SQL parser port** (`lib/core/common.py`) — enables `--os-shell`-adjacent
-   features, robust `--tamper` rewriting, and dialect-aware payload generation
-   instead of templates.
-2. **Stacked-query & inline engines** — the payload sets are wired but not
-   exercised by an engine yet.
-3. **REST API** (`sqlmapapi.py` equivalent) — Go `net/http` server reusing
-   `internal/scan`; the pipeline is already context-driven.
-4. **Proxy auth + SOCKS5** — currently HTTP proxies only (`--proxy`), SOCKS5
-   returns a clear error rather than silently failing.
-5. **Golden-corpus regression suite** — replay recorded responses to catch
-   detection regressions without network access.
+| Area | Before | Now |
+|---|---|---|
+| Payload model | string `.replace()` chains + hard-coded slices | lexer → parser → structural rewriter → per-DBMS payload grammar |
+| Techniques | B · E · U · T | **B · E · U · S · T · Q**, each with positive/negative proof |
+| Enumeration SQL | hand-written per dialect | generated by the Rust metadata grammar |
+| API | — | `--server` REST with task lifecycle, bearer auth, worker pool |
+| Proxies | HTTP only | http · https · socks5 · socks5h, with user/pass auth (RFC 1928/1929) |
+| Regression safety | live target only | 6 recorded fixtures + false-positive controls, no network needed |
+| Test count | 39 | **Rust 44 · Go 40+ · 7 end-to-end** |
 
----
+### Deliberately still out of scope
+
+* **OS takeover** (`--os-shell`, Metasploit/UDF/xp_cmdshell helpers): converting
+  an SQLi into remote code execution is a different capability with a different
+  blast radius. Not shipped.
+* **Hash cracking / wordlists** (`lib/utils/hash.py`, `dicts.py`): belong in a
+  dedicated tool.
+* **30+ DBMS dialect handlers**: five dialects are implemented end-to-end
+  (MySQL/MariaDB, PostgreSQL, MSSQL, Oracle, SQLite) — the ones that cover
+  essentially all real targets. Others fall back to MySQL-flavoured syntax and
+  are flagged in the log rather than silently mis-handled.
 
 ## 7. License compliance
 

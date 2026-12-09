@@ -1,0 +1,16 @@
+{
+  "name": "uniform_block_page",
+  "description": "WAF returns one constant block page: no differential, no finding",
+  "default_body": "<html><body><h1>Request blocked</h1><p>Your request was blocked by our security policy.</p></body></html>",
+  "rules": [],
+  "expect_techniques": [],
+  "expect_none": [
+    "boolean-based blind",
+    "error-based",
+    "UNION query",
+    "inline query"
+  ],
+  "technique_flag": "BEUQ",
+  "level": 3,
+  "risk": 2
+}

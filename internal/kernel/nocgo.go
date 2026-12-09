@@ -82,3 +82,65 @@ func TimeOracle([]float64, []float64, float64) (map[string]any, error) {
 func BlindExtract(string, int, int, string, Handler) (map[string]any, error) {
 	return nil, errNoCgo
 }
+
+type Token struct {
+	Kind  string `json:"kind"`
+	Text  string `json:"text"`
+	Start int    `json:"start"`
+	End   int    `json:"end"`
+}
+
+type ParsedSQL struct {
+	OK         bool     `json:"ok"`
+	Statement  string   `json:"statement"`
+	Arity      int      `json:"arity"`
+	Distinct   bool     `json:"distinct"`
+	Tables     []string `json:"tables"`
+	WhereCols  []string `json:"where_columns"`
+	HasWhere   bool     `json:"has_where"`
+	WhereDepth int      `json:"where_depth"`
+	OrderBy    int      `json:"order_by"`
+	Limit      string   `json:"limit"`
+	Union      bool     `json:"union"`
+	UnionAll   bool     `json:"union_all"`
+	Normalized string   `json:"normalized"`
+	Error      string   `json:"error"`
+}
+
+type RewriteOpts struct {
+	KeywordCase      string `json:"keyword_case,omitempty"`
+	CommentSpaces    bool   `json:"comment_spaces,omitempty"`
+	CommentStyle     string `json:"comment_style,omitempty"`
+	VersionedComment bool   `json:"versioned_comments,omitempty"`
+	VersionNumber    string `json:"version_number,omitempty"`
+	SplitStrings     bool   `json:"split_strings,omitempty"`
+	HexStrings       bool   `json:"hex_strings,omitempty"`
+	DBMS             string `json:"dbms,omitempty"`
+	CollapseWS       bool   `json:"collapse_ws,omitempty"`
+}
+
+type RewriteResult struct {
+	SQL               string `json:"sql"`
+	Tokens            int    `json:"tokens"`
+	KeywordsRewritten int    `json:"keywords_rewritten"`
+	LiteralsUntouched int    `json:"literals_untouched"`
+	CommentsRemoved   int    `json:"comments_removed"`
+}
+
+type GeneratedPayload struct {
+	Family       string `json:"family"`
+	DBMS         string `json:"dbms"`
+	SQL          string `json:"sql"`
+	Template     string `json:"template"`
+	Risk         int    `json:"risk"`
+	NeedsColumns bool   `json:"needs_columns"`
+	Comment      string `json:"comment"`
+}
+
+func LexSQL(string, bool) ([]Token, string, error)                 { return nil, "", errNoCgo }
+func ParseSQL(string) (*ParsedSQL, error)                          { return nil, errNoCgo }
+func RewriteSQL(string, RewriteOpts) (*RewriteResult, error)       { return nil, errNoCgo }
+func SQLPayloads(string, int, int) ([]GeneratedPayload, error)     { return nil, errNoCgo }
+func FingerprintDBMS(string) (string, string, bool, error)         { return "", "", false, errNoCgo }
+func UnionAlign(int, int, string) ([]string, string, error)        { return nil, "", errNoCgo }
+func MetadataQuery(string, string, string, string) (string, error) { return "", errNoCgo }
