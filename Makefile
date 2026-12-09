@@ -6,7 +6,7 @@ GOARCH?= $(shell go env GOARCH)
 KERNEL_DIR := kernel
 NATIVE     := internal/kernel/native/$(GOOS)/$(GOARCH)
 
-.PHONY: all kernel go build test lint bench integration clean install dist snapshot release
+.PHONY: all kernel kernel-lib go build test lint bench integration clean install dist portable snapshot release cross
 
 all: build
 
@@ -22,6 +22,15 @@ build: kernel
 	@echo "==> go orchestrator"
 	CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o $(BIN) ./cmd/xqlmap
 	@ls -lh $(BIN)
+
+## kernel-lib: only stage the already-built archive (used when Rust is absent)
+kernel-lib:
+	@test -f internal/kernel/native/$(GOOS)/$(GOARCH)/libxqlmap_kernel.a || \
+		(echo "no staged kernel archive for $(GOOS)/$(GOARCH)"; exit 1)
+
+## portable: build without cgo (kernel-free fallback binary)
+portable:
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/xqlmap-nocgo ./cmd/xqlmap
 
 ## test: unit tests for both languages
 test:
