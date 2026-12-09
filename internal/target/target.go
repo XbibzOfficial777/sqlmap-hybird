@@ -1,0 +1,209 @@
+// Package target models an injection point: a URL (or POST body) plus the
+// parameters that can be mutated, with helpers to substitute one parameter at
+// a time while leaving the rest byte-identical.
+package target
+
+import (
+	"fmt"
+	"net/url"
+	"sort"
+	"strings"
+)
+
+// Point is a single injectable parameter.
+type Point struct {
+	Name     string
+	Value    string
+	Location string // "GET" | "POST" | "COOKIE"
+}
+
+// Target is one endpoint under test.
+type Target struct {
+	Raw    string
+	Scheme string
+	Host   string
+	Path   string
+	Query  url.Values
+	Post   url.Values
+	Points []Point
+	Method string
+	Base   string // scheme://host
+}
+
+// Parse builds a Target and extracts its injection points.
+func Parse(raw, method, postData, cookie, only, skip string) (*Target, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid URL %q: %w", raw, err)
+	}
+	if u.Scheme == "" {
+		u.Scheme = "https"
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("invalid URL %q: missing host", raw)
+	}
+	t := &Target{
+		Raw: raw, Scheme: u.Scheme, Host: u.Host, Path: u.EscapedPath(),
+		Query: u.Query(), Method: strings.ToUpper(method),
+		Base: u.Scheme + "://" + u.Host,
+	}
+	if t.Path == "" {
+		t.Path = "/"
+	}
+	if postData != "" {
+		if pv, err := url.ParseQuery(postData); err == nil {
+			t.Post = pv
+			if t.Method == "" || t.Method == "GET" {
+				t.Method = "POST"
+			}
+		}
+	}
+	allow := set(only)
+	deny := set(skip)
+
+	for _, k := range sortedKeys(t.Query) {
+		if !allowed(k, allow, deny) {
+			continue
+		}
+		t.Points = append(t.Points, Point{Name: k, Value: t.Query.Get(k), Location: "GET"})
+	}
+	for _, k := range sortedKeys(t.Post) {
+		if !allowed(k, allow, deny) {
+			continue
+		}
+		t.Points = append(t.Points, Point{Name: k, Value: t.Post.Get(k), Location: "POST"})
+	}
+	if cookie != "" {
+		for _, part := range strings.Split(cookie, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+			if !ok || !allowed(strings.TrimSpace(k), allow, deny) {
+				continue
+			}
+			t.Points = append(t.Points, Point{Name: strings.TrimSpace(k), Value: v, Location: "COOKIE"})
+		}
+	}
+	if len(t.Points) == 0 {
+		return nil, fmt.Errorf("no injectable parameters found in %q", raw)
+	}
+	return t, nil
+}
+
+func set(s string) map[string]bool {
+	m := map[string]bool{}
+	for _, x := range strings.Split(s, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			m[x] = true
+		}
+	}
+	return m
+}
+
+func allowed(name string, allow, deny map[string]bool) bool {
+	if deny[name] {
+		return false
+	}
+	if len(allow) == 0 {
+		return true
+	}
+	return allow[name]
+}
+
+func sortedKeys(v url.Values) []string {
+	keys := make([]string, 0, len(v))
+	for k := range v {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// URLWith returns the request URL with `p` replaced by `value` (and all other
+// parameters untouched, in a deterministic order so responses are comparable).
+func (t *Target) URLWith(p Point, value string) string {
+	if p.Location == "GET" {
+		q := url.Values{}
+		for k, vs := range t.Query {
+			q[k] = append([]string(nil), vs...)
+		}
+		q.Set(p.Name, value)
+		return t.Base + t.Path + "?" + q.Encode()
+	}
+	// POST/COOKIE injection keeps the URL intact; the body carries the payload.
+	if p.Location == "COOKIE" {
+		q := url.Values{}
+		for k, vs := range t.Query {
+			q[k] = append([]string(nil), vs...)
+		}
+		u := t.Base + t.Path
+		if len(q) > 0 {
+			u += "?" + q.Encode()
+		}
+		return u
+	}
+	return t.URL()
+}
+
+// URL is the untouched request URL.
+func (t *Target) URL() string {
+	if len(t.Query) == 0 {
+		return t.Base + t.Path
+	}
+	return t.Base + t.Path + "?" + t.Query.Encode()
+}
+
+// BodyWith returns the POST body with `p` set to value.
+func (t *Target) BodyWith(p Point, value string) string {
+	if t.Post == nil {
+		return ""
+	}
+	q := url.Values{}
+	for k, vs := range t.Post {
+		q[k] = append([]string(nil), vs...)
+	}
+	q.Set(p.Name, value)
+	return q.Encode()
+}
+
+// CookieWith returns the cookie header with `p` set to value.
+func (t *Target) CookieWith(p Point, base string, value string) string {
+	parts := strings.Split(base, ";")
+	out := make([]string, 0, len(parts))
+	found := false
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		k, _, ok := strings.Cut(part, "=")
+		if ok && strings.TrimSpace(k) == p.Name {
+			out = append(out, k+"="+value)
+			found = true
+			continue
+		}
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	if !found {
+		out = append(out, p.Name+"="+value)
+	}
+	return strings.Join(out, "; ")
+}
+
+// Request renders (url, body, cookie, extraHeaders) for one mutated parameter.
+func (t *Target) Request(p Point, value, cookieHeader string) (string, string, string) {
+	switch p.Location {
+	case "POST":
+		return t.URL(), t.BodyWith(p, value), cookieHeader
+	case "COOKIE":
+		return t.URL(), t.BodyWith(p, t.Post.Get(p.Name)), t.CookieWith(p, cookieHeader, value)
+	default:
+		return t.URLWith(p, value), t.BodyWith(p, ""), cookieHeader
+	}
+}
+
+// String is a stable human label: method + url + params.
+func (t *Target) String() string {
+	var names []string
+	for _, p := range t.Points {
+		names = append(names, p.Location+":"+p.Name)
+	}
+	return fmt.Sprintf("%s %s [%s]", t.Method, t.URL(), strings.Join(names, " "))
+}

@@ -1,0 +1,202 @@
+// Command xqlmap is the Go orchestrator: CLI, HTTP, spider, detection pipeline
+// and reporting. All performance-critical kernels live in Rust and are reached
+// through package kernel (cgo → staticlib).
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/signal"
+	"runtime"
+	"syscall"
+	"time"
+
+	"github.com/xqlmap/xqlmap/internal/cli"
+	"github.com/xqlmap/xqlmap/internal/kernel"
+	"github.com/xqlmap/xqlmap/internal/logx"
+	"github.com/xqlmap/xqlmap/internal/scan"
+	"github.com/xqlmap/xqlmap/internal/session"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(argv []string) int {
+	opts, err := cli.Parse(argv)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "xqlmap: %v\n\n", err)
+		fmt.Fprint(os.Stderr, cli.Help())
+		return 2
+	}
+	if opts.ShowHelp {
+		fmt.Print(cli.Help())
+		return 0
+	}
+	kver := "unlinked"
+	if v, err := kernel.Version(); err == nil {
+		if s, ok := v["version"].(string); ok {
+			kver = s
+		}
+	}
+	if opts.ShowVersion {
+		fmt.Printf("xqlmap %s (kernel %s, %s/%s)\n", cli.Version, kver, runtime.GOOS, runtime.GOARCH)
+		return 0
+	}
+
+	level := logx.Info
+	if opts.Silent {
+		level = logx.Warning
+	}
+	if opts.Verbose >= 3 {
+		level = logx.Debug
+	}
+	log := logx.New(level, opts.JSON, opts.Verbose)
+
+	if opts.SelfTest {
+		return doSelfTest(log)
+	}
+	if opts.Doctor {
+		return doDoctor(log, opts)
+	}
+
+	if !opts.Silent {
+		log.Banner(cli.Version, kver)
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	sess, err := session.Open(opts.SessionFile)
+	if err != nil {
+		log.Warnf("session store unavailable: %v", err)
+	} else {
+		if opts.Flush {
+			_ = sess.Wipe()
+		}
+		defer func() {
+			if err := sess.Flush(); err != nil {
+				log.Debugf("session flush: %v", err)
+			}
+		}()
+	}
+
+	runner, err := scan.New(opts, log)
+	if err != nil {
+		log.Critf("%v", err)
+		return 1
+	}
+	start := time.Now()
+	rep, err := runner.Run(ctx, scan.NewSessionID())
+	if err != nil {
+		log.Critf("%v", err)
+		return 1
+	}
+
+	if opts.JSON {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		fmt.Println(string(b))
+		return 0
+	}
+	printSummary(log, rep, time.Since(start))
+	return 0
+}
+
+func printSummary(l *logx.Logger, rep *scan.Report, d time.Duration) {
+	fmt.Fprintln(l.Out)
+	if len(rep.Findings) == 0 {
+		l.Warnf("no injectable parameters confirmed in %s", humanDur(d))
+	} else {
+		l.Critf("%d injectable parameter(s) confirmed", len(rep.Findings))
+	}
+	for _, f := range rep.Findings {
+		fmt.Fprintf(l.Out, "  %-22s %-8s %-10s %s\n", f.Technique, f.Location, f.Param, f.URL)
+		if f.DBMS != "" {
+			fmt.Fprintf(l.Out, "  %-22s DBMS: %s\n", "", f.DBMS)
+		}
+	}
+	reqs, errs := rep.Stats["requests"], rep.Stats["errors"]
+	rps, _ := rep.Stats["rps"].(float64)
+	fmt.Fprintf(l.Out, "\n  requests=%v errors=%v avg=%.1f req/s elapsed=%s\n",
+		reqs, errs, rps, humanDur(d))
+}
+
+func humanDur(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	return fmt.Sprintf("%.2fs", d.Seconds())
+}
+
+func doSelfTest(l *logx.Logger) int {
+	l.Infof("xqlmap %s — engine self-test", cli.Version)
+	v, err := kernel.Version()
+	if err != nil {
+		l.Critf("kernel version: %v", err)
+		return 1
+	}
+	l.InfoKV("kernel", v)
+	st, err := kernel.SelfTest()
+	if err != nil {
+		l.Critf("selftest: %v", err)
+		return 1
+	}
+	l.InfoKV("selftest", st)
+	rules, err := kernel.TamperList()
+	if err != nil {
+		l.Critf("tamper list: %v", err)
+		return 1
+	}
+	l.Infof("native tamper rules: %d", len(rules))
+	out, err := kernel.TamperApply("1 UNION SELECT 1,2", []string{"space2comment", "randomcase"}, 0)
+	if err != nil {
+		l.Critf("tamper apply: %v", err)
+		return 1
+	}
+	l.Infof("tamper sample: %s", out)
+	if st["ok"] != true {
+		l.Critf("kernel reported failure")
+		return 1
+	}
+	l.Infof("all checks passed")
+	return 0
+}
+
+func doDoctor(l *logx.Logger, o *cli.Options) int {
+	l.Infof("xqlmap doctor")
+	l.InfoKV("runtime", map[string]any{
+		"go": runtime.Version(), "os": runtime.GOOS, "arch": runtime.GOARCH,
+		"cpus": runtime.NumCPU(), "gomaxprocs": runtime.GOMAXPROCS(0),
+	})
+	v, err := kernel.Version()
+	if err != nil {
+		l.Critf("kernel not linked: %v", err)
+		return 1
+	}
+	l.InfoKV("kernel", v)
+	if st, err := kernel.SelfTest(); err == nil {
+		l.InfoKV("kernel selftest", st)
+	} else {
+		l.Critf("kernel selftest: %v", err)
+		return 1
+	}
+	// Quick FFI latency benchmark: 1000 tamper chains.
+	t0 := time.Now()
+	for i := 0; i < 1000; i++ {
+		if _, err := kernel.TamperApply("1 UNION SELECT 1,2", []string{"space2comment"}, 0); err != nil {
+			l.Critf("tamper benchmark: %v", err)
+			return 1
+		}
+	}
+	d := time.Since(t0)
+	l.InfoKV("ffi benchmark", map[string]any{
+		"tamper_ops": 1000, "total_ms": d.Milliseconds(),
+		"per_op_us": float64(d.Microseconds()) / 1000.0,
+	})
+	if o.URL != "" {
+		l.Infof("target reachability not checked in doctor (no network side effects)")
+	}
+	return 0
+}

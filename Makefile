@@ -1,0 +1,71 @@
+# xqlmap — Rust kernel + Go orchestrator
+SHELL := /bin/bash
+BIN   := bin/xqlmap
+GOOS  ?= $(shell go env GOOS)
+GOARCH?= $(shell go env GOARCH)
+KERNEL_DIR := kernel
+NATIVE     := internal/kernel/native/$(GOOS)/$(GOARCH)
+
+.PHONY: all kernel go build test lint bench integration clean install dist snapshot release
+
+all: build
+
+## kernel: compile the Rust kernel and stage it for cgo
+kernel:
+	@echo "==> rust kernel ($(GOOS)/$(GOARCH))"
+	cd $(KERNEL_DIR) && cargo build --release
+	install -d $(NATIVE)
+	cp $(KERNEL_DIR)/target/release/libxqlmap_kernel.a $(NATIVE)/
+
+## build: kernel + orchestrator -> bin/xqlmap
+build: kernel
+	@echo "==> go orchestrator"
+	CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o $(BIN) ./cmd/xqlmap
+	@ls -lh $(BIN)
+
+## test: unit tests for both languages
+test:
+	cd $(KERNEL_DIR) && cargo test --release
+	go test ./...
+
+## integration: end-to-end against the vulnerable local target
+integration:
+	go test -tags integration ./internal/scan/ -run Integration -v
+
+## bench: kernel vs python baselines
+bench:
+	go test -run XXX -bench . -benchmem ./bench/
+	cd $(KERNEL_DIR) && cargo test --release --test perf -- --nocapture
+	@command -v python3 >/dev/null && python3 bench/bench.py --repo ../sqlmap-xbibz || true
+
+## lint
+lint:
+	cd $(KERNEL_DIR) && cargo fmt --check && cargo clippy -- -D warnings
+	go vet ./...
+	gofmt -l . | (! grep .) || (echo "gofmt needed"; exit 1)
+
+## install: build and install to PREFIX (default ~/.local)
+install: build
+	./install.sh --prefix $(if $(PREFIX),$(PREFIX),$(HOME)/.local) --from-source
+
+## cross: stage kernel archives for every supported platform
+cross:
+	./scripts/build-kernel.sh all
+
+## dist: cross-compile binaries into dist/
+dist: cross
+	./scripts/build-all.sh
+
+## snapshot / release: goreleaser (needs goreleaser + docker)
+snapshot:
+	goreleaser release --snapshot --clean
+
+release:
+	goreleaser release --clean
+
+clean:
+	rm -rf bin dist
+	cd $(KERNEL_DIR) && cargo clean
+
+help:
+	@grep -B1 -E '^## ' Makefile | sed 's/^## /  /'

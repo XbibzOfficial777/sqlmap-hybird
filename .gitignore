@@ -1,0 +1,10 @@
+bin/
+dist/
+*.tar.gz
+kernel/target/
+internal/kernel/native/*/*
+!internal/kernel/native/.gitkeep
+!internal/kernel/native/linux/amd64/.gitkeep
+session.json
+report-*.json
+findings-*.jsonl

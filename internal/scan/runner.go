@@ -1,0 +1,249 @@
+// Package scan wires the whole pipeline together. `--auto` is just this
+// pipeline with every stage enabled and heuristics choosing level/risk.
+package scan
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/xqlmap/xqlmap/internal/cli"
+	"github.com/xqlmap/xqlmap/internal/detect"
+	"github.com/xqlmap/xqlmap/internal/enum"
+	"github.com/xqlmap/xqlmap/internal/httpx"
+	"github.com/xqlmap/xqlmap/internal/kernel"
+	"github.com/xqlmap/xqlmap/internal/logx"
+	"github.com/xqlmap/xqlmap/internal/spider"
+	"github.com/xqlmap/xqlmap/internal/target"
+	"github.com/xqlmap/xqlmap/internal/waf"
+)
+
+// Report is the final machine-readable artifact.
+type Report struct {
+	Version    string             `json:"version"`
+	StartedAt  time.Time          `json:"started_at"`
+	DurationMS int64              `json:"duration_ms"`
+	Targets    []string           `json:"targets"`
+	WAF        any                `json:"waf,omitempty"`
+	Discover   map[string]any     `json:"discovery,omitempty"`
+	Findings   []detect.Finding   `json:"findings"`
+	Enumerated []enum.Enumeration `json:"enumerated,omitempty"`
+	Stats      map[string]any     `json:"stats"`
+}
+
+// Runner holds the session.
+type Runner struct {
+	Opts *cli.Options
+	Log  *logx.Logger
+	HTTP *httpx.Client
+}
+
+func New(o *cli.Options, l *logx.Logger) (*Runner, error) {
+	h, err := httpx.New(o)
+	if err != nil {
+		return nil, err
+	}
+	return &Runner{Opts: o, Log: l, HTTP: h}, nil
+}
+
+// Run executes the pipeline and returns a report.
+func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
+	start := time.Now()
+	rep := &Report{Version: cli.Version, StartedAt: start, Stats: map[string]any{}}
+	defer r.HTTP.Close()
+
+	targets := r.Opts.Targets()
+	rep.Targets = targets
+	if len(targets) == 0 && !r.Opts.Spider {
+		return nil, errors.New("no targets to scan")
+	}
+
+	// ---- stage 0: import original sqlmap tamper scripts (Rust parses the AST-lite)
+	if r.Opts.TamperImport != "" {
+		n, err := importTampers(r.Opts.TamperImport, r.Log)
+		if err != nil {
+			r.Log.Warnf("tamper import: %v", err)
+		} else {
+			r.Log.Infof("imported %d tamper script(s) from %s", n, r.Opts.TamperImport)
+			rep.Stats["tamper_imported"] = n
+		}
+	}
+
+	// ---- stage 1: WAF fingerprint on the primary target
+	var chain []string
+	if r.Opts.WAFDetect && len(targets) > 0 {
+		res, err := waf.Detect(ctx, r.HTTP, r.Log, targets[0])
+		if err != nil {
+			r.Log.Debugf("waf detect: %v", err)
+		} else {
+			rep.WAF = res
+			chain = waf.ChainFor(res, r.Opts.Tamper)
+		}
+	}
+	if len(chain) == 0 {
+		chain = r.Opts.Tamper
+	}
+
+	// ---- stage 2: parameter discovery (passive + active)
+	if r.Opts.Spider || r.Opts.Auto {
+		seeds := targets
+		if len(seeds) == 0 {
+			return nil, errors.New("--spider needs at least one seed URL")
+		}
+		disc := spider.New(r.Log, time.Duration(r.Opts.TimeoutMS)*time.Millisecond,
+			r.Opts.MaxTargets*40, r.Opts.MaxTargets*4, r.Opts.MinScore, r.Opts.SpiderDepth)
+		cands, stats, err := disc.Run(ctx, seeds)
+		if err != nil {
+			r.Log.Warnf("discovery: %v", err)
+		}
+		rep.Discover = stats
+		rep.Stats["discovered"] = len(cands)
+		if len(cands) > 0 {
+			r.Log.InfoKV("discovery complete", map[string]any{"candidates": len(cands)})
+			for i, c := range cands {
+				if i >= r.Opts.MaxTargets {
+					break
+				}
+				r.Log.Infof("[%s] %s  score=%d params=%v", c.Priority, c.URL, c.Score, c.Params)
+				targets = append(targets, c.URL)
+			}
+		}
+		if r.Opts.DumpParams {
+			out, _ := spider.Render(cands)
+			fmt.Fprintln(os.Stdout, out)
+			rep.DurationMS = time.Since(start).Milliseconds()
+			return rep, nil
+		}
+	}
+
+	// ---- stage 3: detection on every candidate
+	eng := detect.New(r.Log, r.HTTP, r.Opts)
+	eng.Chain = chain
+	seen := map[string]bool{}
+	for _, raw := range targets {
+		if seen[raw] {
+			continue
+		}
+		seen[raw] = true
+		t, err := target.Parse(raw, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, r.Opts.Param, r.Opts.Skip)
+		if err != nil {
+			r.Log.Debugf("skip %s: %v", raw, err)
+			continue
+		}
+		eng.Scan(ctx, t)
+	}
+	rep.Findings = eng.Findings()
+
+	// ---- stage 4: enumeration on the strongest finding
+	if (r.Opts.EnumDBS || r.Opts.EnumTables || r.Opts.EnumColumns || r.Opts.Dump) && len(rep.Findings) > 0 {
+		best := rep.Findings[0]
+		t, err := target.Parse(best.URL, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, "", "")
+		if err == nil {
+			en := &enum.Enumerator{Log: r.Log, HTTP: r.HTTP, Opts: r.Opts, Target: t}
+			if e, err := en.Run(ctx, best); err == nil {
+				rep.Enumerated = append(rep.Enumerated, *e)
+			} else {
+				r.Log.Warnf("enumeration: %v", err)
+			}
+		}
+	}
+
+	reqs, errs := r.HTTP.Stats()
+	rep.DurationMS = time.Since(start).Milliseconds()
+	rep.Stats["requests"] = reqs
+	rep.Stats["errors"] = errs
+	rep.Stats["findings"] = len(rep.Findings)
+	rep.Stats["rps"] = float64(reqs) / (float64(rep.DurationMS)/1000.0 + 0.001)
+	_ = sessionID
+
+	if r.Opts.OutputDir != "" {
+		if err := r.writeArtifacts(rep); err != nil {
+			r.Log.Warnf("writing artifacts: %v", err)
+		}
+	}
+	return rep, nil
+}
+
+func (r *Runner) writeArtifacts(rep *Report) error {
+	dir := r.Opts.OutputDir
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	ts := time.Now().Format("20060102-150405")
+	b, _ := json.MarshalIndent(rep, "", "  ")
+	if err := os.WriteFile(filepath.Join(dir, "report-"+ts+".json"), b, 0o640); err != nil {
+		return err
+	}
+	var lines []byte
+	for _, f := range rep.Findings {
+		l, _ := json.Marshal(f)
+		lines = append(lines, l...)
+		lines = append(lines, '\n')
+	}
+	return os.WriteFile(filepath.Join(dir, "findings-"+ts+".jsonl"), lines, 0o640)
+}
+
+// NewSessionID makes a short random id used for the session store.
+func NewSessionID() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// importTampers reads *.py files from dir and registers them in the Rust
+// kernel registry, so --tamper can reference them by name alongside the
+// 40 native rules.
+func importTampers(dir string, l *logx.Logger) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	var rules []kernel.CustomRule
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".py") || e.Name() == "__init__.py" {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), ".py")
+		raw, err := kernel.TamperImport(name, string(src))
+		if err != nil {
+			l.Debugf("tamper %s: %v", name, err)
+			continue
+		}
+		rule, ok := raw["rule"].(map[string]any)
+		if !ok {
+			continue
+		}
+		ops, _ := rule["ops"].([]any)
+		if len(ops) == 0 {
+			l.Debugf("tamper %s: no literal ops found, skipped", name)
+			continue
+		}
+		cr := kernel.CustomRule{Name: name, Desc: fmt.Sprint(rule["description"])}
+		if rx, ok := rule["regex"].(bool); ok {
+			cr.Regex = rx
+		}
+		for _, o := range ops {
+			pair, ok := o.([]any)
+			if !ok || len(pair) != 2 {
+				continue
+			}
+			cr.Ops = append(cr.Ops, []string{fmt.Sprint(pair[0]), fmt.Sprint(pair[1])})
+		}
+		rules = append(rules, cr)
+	}
+	if len(rules) == 0 {
+		return 0, errors.New("no importable tamper scripts found")
+	}
+	return kernel.TamperRegister(rules)
+}

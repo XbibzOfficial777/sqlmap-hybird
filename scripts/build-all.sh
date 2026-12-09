@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Cross-compile xqlmap for every supported platform into dist/.
+# The Rust kernel must already be staged (make cross) for each target pair.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+VERSION="${XQLMAP_VERSION:-3.1.0}"
+OUT="$ROOT/dist"
+mkdir -p "$OUT"
+
+# goos/goarch/cc/extra
+targets=(
+  "linux   amd64  x86_64-linux-gnu-gcc      "
+  "linux   arm64  aarch64-linux-gnu-gcc     "
+  "darwin  amd64  o64-clang                  "
+  "darwin  arm64  oa64-clang                 "
+  "windows amd64  x86_64-w64-mingw32-gcc     "
+)
+
+fail=0
+for t in "${targets[@]}"; do
+  read -r goos goarch cc _ <<<"$t"
+  if [[ ! -d "internal/kernel/native/$goos/$goarch" ]]; then
+    printf 'skip %s/%s (kernel not staged: run `make cross`)\n' "$goos" "$goarch"
+    continue
+  fi
+  printf '==> %s/%s\n' "$goos" "$goarch"
+  name="xqlmap_${VERSION}_${goos}_${goarch}"
+  bin="xqlmap"
+  [[ "$goos" == "windows" ]] && bin="xqlmap.exe"
+  if ! CGO_ENABLED=1 GOOS="$goos" GOARCH="$goarch" CC="$cc" \
+      go build -trimpath -ldflags "-s -w" -o "$OUT/$name/$bin" ./cmd/xqlmap; then
+    printf 'fail %s/%s\n' "$goos" "$goarch" >&2
+    fail=1
+    continue
+  fi
+  ( cd "$OUT" && tar -czf "${name}.tar.gz" -C "$name" "$bin" && rm -rf "$name" )
+  printf '    dist/%s.tar.gz\n' "$name"
+done
+
+[[ $fail -eq 0 ]] || { echo "some targets failed (missing cross linkers?)" >&2; exit 1; }
+echo "dist complete"

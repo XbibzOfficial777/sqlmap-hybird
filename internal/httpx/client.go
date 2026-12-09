@@ -1,0 +1,304 @@
+// Package httpx owns every network byte the engine sends.
+//
+// Design notes vs. the Python original:
+//   - one shared *http.Client with a tuned Transport (the Python version built a
+//     new opener per request, which dominated runtime on small payloads);
+//   - HTTP/2 + keep-alive + bounded idle conns per host;
+//   - retry with jittered exponential backoff and 429/503 Retry-After support
+//     (the v3.0 "smart retry");
+//   - a global token-bucket `--delay`, enforced without per-request sleeps in
+//     the hot loop.
+package httpx
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/xqlmap/xqlmap/internal/cli"
+)
+
+// Response is the normalized result of one request.
+type Response struct {
+	URL      string
+	Status   int
+	Headers  map[string]string
+	Body     []byte
+	Len      int
+	Hash     uint64
+	Elapsed  time.Duration
+	Err      error
+	Redirect string
+}
+
+// Client wraps a pooled http.Client plus pacing and retry policy.
+type Client struct {
+	hc      *http.Client
+	opts    *cli.Options
+	ua      string
+	mu      sync.Mutex
+	limiter chan struct{}
+	lastReq time.Time
+	reqs    int64
+	errs    int64
+	rng     *rand.Rand
+}
+
+var userAgents = []string{
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+	"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+	"Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0",
+}
+
+// New builds a client honoring every transport-related option.
+func New(o *cli.Options) (*Client, error) {
+	tlsCfg := &tls.Config{
+		InsecureSkipVerify: o.Insecure,
+		MinVersion:         tls.VersionTLS12,
+	}
+	var p func(*http.Request) (*url.URL, error)
+	if o.Proxy != "" {
+		pu, err := url.Parse(o.Proxy)
+		if err != nil {
+			return nil, fmt.Errorf("bad proxy: %w", err)
+		}
+		if strings.HasPrefix(o.Proxy, "socks5") {
+			return nil, errors.New("socks5 proxies are not supported in this build; use an HTTP proxy")
+		}
+		p = http.ProxyURL(pu)
+	}
+	tr := &http.Transport{
+		Proxy:                 p,
+		TLSClientConfig:       tlsCfg,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          o.Threads * 4,
+		MaxIdleConnsPerHost:   o.Threads,
+		MaxConnsPerHost:       o.Threads,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   time.Duration(o.TimeoutMS) * time.Millisecond,
+		ExpectContinueTimeout: 1 * time.Second,
+		DialContext: (&net.Dialer{
+			Timeout:   time.Duration(o.TimeoutMS) * time.Millisecond,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		DisableCompression: false,
+	}
+	hc := &http.Client{
+		Transport: tr,
+		Timeout:   time.Duration(o.TimeoutMS) * time.Millisecond,
+	}
+	if !o.FollowRedir {
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	c := &Client{
+		hc:      hc,
+		opts:    o,
+		ua:      o.UserAgent,
+		limiter: make(chan struct{}, 1),
+		rng:     rand.New(rand.NewSource(time.Now().UnixNano())),
+	}
+	if c.ua == "" {
+		c.ua = userAgents[0]
+	}
+	return c, nil
+}
+
+// UA returns the User-Agent to use (rotating when --random-agent).
+func (c *Client) UA() string {
+	if !c.opts.RandomUA {
+		return c.ua
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return userAgents[c.rng.Intn(len(userAgents))]
+}
+
+// Stats reports request counters (for the summary line / JSON output).
+func (c *Client) Stats() (reqs, errs int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reqs, c.errs
+}
+
+// Close releases idle connections.
+func (c *Client) Close() { c.hc.CloseIdleConnections() }
+
+func (c *Client) pace(ctx context.Context) error {
+	if c.opts.DelayMS <= 0 {
+		return nil
+	}
+	c.limiter <- struct{}{}
+	defer func() { <-c.limiter }()
+	gap := time.Duration(c.opts.DelayMS) * time.Millisecond
+	c.mu.Lock()
+	wait := gap - time.Since(c.lastReq)
+	c.mu.Unlock()
+	if wait > 0 {
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// Do performs one request with retries. The body is always drained and closed.
+func (c *Client) Do(ctx context.Context, method, rawURL string, body string, extra map[string]string) *Response {
+	start := time.Now()
+	var lastErr error
+	attempts := c.opts.Retries + 1
+	for a := 0; a < attempts; a++ {
+		if a > 0 {
+			backoff := time.Duration(150*(1<<uint(a-1))) * time.Millisecond
+			backoff += time.Duration(c.rng.Intn(120)) * time.Millisecond
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return &Response{URL: rawURL, Err: ctx.Err(), Elapsed: time.Since(start)}
+			}
+		}
+		if err := c.pace(ctx); err != nil {
+			return &Response{URL: rawURL, Err: err, Elapsed: time.Since(start)}
+		}
+		resp, err := c.once(ctx, method, rawURL, body, extra)
+		c.mu.Lock()
+		c.reqs++
+		if err != nil {
+			c.errs++
+		}
+		c.lastReq = time.Now()
+		c.mu.Unlock()
+		if err == nil {
+			resp.Elapsed = time.Since(start)
+			return resp
+		}
+		lastErr = err
+		// Rate limits deserve the server's own hint.
+		if ra, ok := err.(retryAfter); ok && ra.d > 0 {
+			select {
+			case <-time.After(ra.d):
+			case <-ctx.Done():
+				return &Response{URL: rawURL, Err: ctx.Err(), Elapsed: time.Since(start)}
+			}
+		}
+		if !retryable(err) {
+			break
+		}
+	}
+	return &Response{URL: rawURL, Err: lastErr, Elapsed: time.Since(start)}
+}
+
+type retryAfter struct{ d time.Duration }
+
+func (r retryAfter) Error() string { return "rate limited" }
+
+func retryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ra retryAfter
+	if errors.As(err, &ra) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	s := err.Error()
+	return strings.Contains(s, "connection reset") || strings.Contains(s, "EOF") ||
+		strings.Contains(s, "refused") || strings.Contains(s, "broken pipe")
+}
+
+func (c *Client) once(ctx context.Context, method, rawURL, body string, extra map[string]string) (*Response, error) {
+	var rdr io.Reader
+	if body != "" {
+		rdr = bytes.NewBufferString(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, rdr)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", c.UA())
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	if body != "" {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if c.opts.Cookie != "" {
+		req.Header.Set("Cookie", c.opts.Cookie)
+	}
+	for k, v := range c.opts.Headers {
+		req.Header.Set(k, v)
+	}
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 429 || resp.StatusCode == 503 {
+		if v := resp.Header.Get("Retry-After"); v != "" {
+			var secs int
+			if _, e := fmt.Sscanf(v, "%d", &secs); e == nil && secs > 0 && secs < 60 {
+				return nil, retryAfter{d: time.Duration(secs) * time.Second}
+			}
+		}
+	}
+	// Cap response bodies: SQLi detection never needs more than 4 MiB.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil && len(data) == 0 {
+		return nil, err
+	}
+	r := &Response{
+		URL:     rawURL,
+		Status:  resp.StatusCode,
+		Headers: map[string]string{},
+		Body:    data,
+		Len:     len(data),
+		Hash:    hashBytes(data),
+	}
+	for k, v := range resp.Header {
+		if len(v) > 0 {
+			r.Headers[k] = v[0]
+		}
+	}
+	if loc := resp.Header.Get("Location"); loc != "" {
+		r.Redirect = loc
+	}
+	return r, nil
+}
+
+func hashBytes(b []byte) uint64 {
+	// FNV-1a over a SHA-256 digest: stable across processes, cheap to compare.
+	sum := sha256.Sum256(b)
+	return binary.BigEndian.Uint64(sum[:8])
+}
+
+// Get is a convenience wrapper used by detection/scanners.
+func (c *Client) Get(ctx context.Context, u string) *Response {
+	return c.Do(ctx, "GET", u, "", nil)
+}
+
+// CallbackResponse is the shape handed to the Rust kernel.
+func (r *Response) CallbackResponse() map[string]any {
+	return map[string]any{
+		"url": r.URL, "status": r.Status, "headers": r.Headers, "body": string(r.Body),
+	}
+}

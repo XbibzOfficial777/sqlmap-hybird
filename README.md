@@ -1,0 +1,205 @@
+# xqlmap
+
+**SQL injection engine rewritten in Rust + Go.** A migration of
+[`sqlmap-xbibz`](https://github.com/XbibzOfficial777/sqlmap-xbibz) (sqlmap 1.10.6.12 +
+the "REVAMP v3.0" feature layer) into a native, single-binary tool.
+
+```
+Go orchestrator  ── CLI · HTTP/2 pool · spider · pipeline · reporting · sessions
+Rust kernel      ── tamper · blind inference · WAF fingerprint · param ranking · verdicts
+                   linked in-process through a staticlib + cgo (no subprocess, no IPC)
+```
+
+```
+$ xqlmap -u "http://target/product.php?id=1" --batch
+
+[WARNING] WAF detected: ModSecurity (Trustwave/OWASP CRS) confidence=100% layer=body
+[INFO] suggested bypass chain: modsecurityversioned,modsecurityzeroversioned,commentbeforeparentheses
+[INFO] testing target  (url=http://target/product.php?id=1 points=1 method=GET)
+[FOUND] injectable parameter detected  (confidence=92 param=id technique=error-based)
+       DBMS: MySQL
+  requests=20 errors=0 elapsed=0.9s
+```
+
+---
+
+## Why two languages
+
+| Concern | Owner | Reason |
+|---|---|---|
+| HTTP, TLS, proxies, cookies, redirects, chunked | **Go** | `net/http` is battle-tested; HTTP/2 + connection pooling for free |
+| Concurrency, spider fan-out, cancellation | **Go** | goroutines + `context` were built for exactly this |
+| CLI, config, sessions, output | **Go** | fast compile, easy contributions |
+| Payload transforms, regex-heavy matching | **Rust** | no GIL, zero-copy scans, one pass instead of per-rule dispatch |
+| Bisection loops, statistics, ranking | **Rust** | tight numeric loops where Python was 10–100× off the metal |
+
+The boundary is a **staticlib + cgo**, JSON in / JSON out, one allocation per call
+(`xk_free` owns the return buffer). No sockets, no forks, no serialization of
+the HTTP path — the kernel is a library, not a service.
+
+---
+
+## Install
+
+### One line (Linux · macOS · Termux)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xqlmap/xqlmap/main/install.sh | bash
+```
+
+The installer:
+
+1. detects OS/arch (and Termux, where it installs into the app prefix),
+2. downloads a prebuilt static binary, or builds from source when unavailable,
+3. installs Rust (`rustup`) and Go only if it actually needs to compile,
+4. adds `~/.local/bin` to `.bashrc` / `.zshrc` / `config.fish` (idempotent),
+5. runs `xqlmap --selftest` to prove the Rust kernel is linked.
+
+```bash
+./install.sh --from-source     # force a source build
+./install.sh --prefix /opt     # custom prefix
+./install.sh --uninstall       # clean removal
+```
+
+### From source
+
+```bash
+git clone https://github.com/xqlmap/xqlmap && cd xqlmap
+make build                     # rust kernel -> go binary -> bin/xqlmap
+make test                      # cargo test + go test
+make integration               # end-to-end against a local vulnerable target
+sudo make install              # or: ./install.sh
+```
+
+Requirements: **Go ≥ 1.24**, **Rust ≥ 1.85**, a C compiler (cgo), `make`.
+Windows users: build inside WSL or use the release `.exe` (MSYS2 toolchain).
+
+---
+
+## Usage
+
+sqlmap-compatible flags, plus the v3.0 layer:
+
+```bash
+xqlmap -u "http://target/page.php?id=1" --batch            # classic
+xqlmap -u "http://target" --auto                           # WAF → spider → detect → tamper
+xqlmap -u "http://target" --spider --dump-params           # discovery only
+xqlmap -u "http://target/p?id=1" --tamper=space2comment,randomcase
+xqlmap -u "http://target/p?id=1" --tamper-import ./tamper  # use original .py scripts
+xqlmap -u "http://target/p?id=1" --technique=T --escalate 5
+xqlmap -u "http://target/p?id=1" --dbs --tables --db=shop  # enumeration
+xqlmap -u "http://target/p?id=1" --json --output-dir out/  # machine output
+xqlmap --selftest ; xqlmap --doctor ; xqlmap --help
+```
+
+### Techniques
+
+| Flag | Technique | Notes |
+|---|---|---|
+| `B` | boolean-based blind | boundary matrix (7 shapes) scored natively, re-confirmed before reporting |
+| `E` | error-based | 10 DBMS signature families, compiled once |
+| `U` | UNION | `ORDER BY` column counting + marker reflection proof |
+| `S` | stacked queries | payload set present, needs `--risk 2` |
+| `T` | time-based blind | 6 DBMS delay payloads + Welch t-test (needs ≥2 of 3 probes to fire) |
+| `Q` | inline | present |
+
+### v3.0 features, preserved
+
+| Feature | Status | Where |
+|---|---|---|
+| `--auto` full automation | ✅ | `internal/scan` (pipeline + heuristics) |
+| `--spider` ParamSpider-style discovery | ✅ | `internal/spider` + `kernel/src/param.rs` |
+| Wayback CDX harvesting | ✅ | `internal/spider/wayback` |
+| DalFox-style WAF engine | ✅ | `kernel/src/waf.rs` — **29 vendors**, passive header + body + active provocation |
+| Progressive tamper escalation | ✅ | `kernel/src/tamper.rs` — 7-stage ladder |
+| Smart retry / backoff | ✅ | `internal/httpx` (jittered backoff, `Retry-After`) |
+| Priority sorting of discovered URLs | ✅ | `kernel/src/param.rs` (high/medium/low scoring) |
+| Termux non-root support | ✅ | `install.sh` |
+| One-line install + rc setup | ✅ | `install.sh` |
+
+---
+
+## Performance
+
+Measured on this container (2 vCPU, Rust 1.85 / Go 1.24, `--release`).
+Reproduce with `make bench`.
+
+| Operation | Python (upstream) | xqlmap | Notes |
+|---|---:|---:|---|
+| Cold start (`--version`) | 453 ms | **3.8 ms** | 120× — no interpreter, no 100k-line import graph |
+| Tamper chain, per transform | 3 879 ns | **2 476 ns** native · **3 255 ns** via FFI | 1.2–1.6× per op; the point is it runs alongside 3 others in one pass |
+| WAF scan, per signature (4 KiB body) | 42 141 ns | **195 ns** | ~215× per signature, 29 signatures in 5.6 µs |
+| `--selftest` (kernel compile-free check) | n/a | 6 ms | |
+| FFI round-trip overhead | — | **~11 µs/op** | JSON marshal + C call + free |
+
+**Honest caveat:** the biggest win is *startup and orchestration*, not raw regex
+speed — Python's `re` is C. The tamper/param kernels are 1.2–1.6× per operation;
+where the migration really pays is that 40 tamper rules, WAF scoring, parameter
+ranking and payload mutation no longer contend for one GIL across threads, and a
+scan with `--threads 32` scales linearly instead of stalling.
+
+Reproduce:
+```bash
+python3 bench/bench.py --repo ../sqlmap-xbibz     # python baselines
+go test -run XXX -bench . -benchmem ./bench/      # kernel through FFI
+cd kernel && cargo test --release --test perf -- --nocapture   # native
+```
+
+---
+
+## Architecture
+
+```
+cmd/xqlmap/            main: flags -> pipeline -> summary (Go)
+internal/
+  cli/                 sqlmap-compatible parser + validation
+  httpx/               pooled client, pacing, retry, response hashing
+  target/              injection points: GET / POST / COOKIE substitution
+  detect/              boolean · error · union · time engines
+  enum/                DBMS dialect-aware dump (MySQL/PostgreSQL/MSSQL/Oracle/SQLite)
+  spider/              Wayback CDX + DOM/JS mining
+  waf/                 fingerprint driver (feeds the Rust engine)
+  scan/                the pipeline + report writer
+  session/             resumable JSON session store
+  kernel/              cgo binding + xk_* ABI + no-cgo stub
+kernel/src/            Rust: ffi · tamper · blind · waf · param · probe
+internal/testserver/   deliberately vulnerable local target (tests only)
+```
+
+### The ABI
+
+```c
+char* xk_tamper_apply(const char* json);     // {"payload":..,"chain":[..]} -> {"payload":..}
+char* xk_waf_fingerprint(const char* json);  // {"responses":[..]} -> {"detected":..,"waf":{..}}
+char* xk_blind_extract(xk_ctx*, const char*);// oracle answers via callback return (1=true)
+void  xk_free(char*);                        // Rust-owned heap; never free() in Go
+```
+
+Every call returns valid UTF-8 JSON, and errors come back as `{"error":"..."}`
+so there is exactly one code path. Panics cannot cross the boundary
+(`panic = "abort"`).
+
+---
+
+## Detection quality
+
+The integration suite (`make integration`) runs the engine against
+`internal/testserver`, a local target that emulates four MySQL behaviours, and
+asserts:
+
+- ✅ boolean-based found on `/product?id=1`
+- ✅ error-based found, DBMS identified as MySQL
+- ✅ UNION found after `ORDER BY` column discovery
+- ✅ time-based found (delay confirmed with 2-of-3 hits + t-test)
+- ✅ **no findings on `/clean?id=1` at `--level 3 --risk 3`** (false-positive control)
+
+---
+
+## Legal
+
+Only test systems you own or have written authorisation to test. Unauthorised
+scanning is illegal in most jurisdictions.
+
+xqlmap is a derivative work of [sqlmap](https://sqlmap.org) (GPLv2) and is
+therefore licensed **GPLv2** — see `LICENSE` and `LICENSE-GPL2`.
+Recoded-feature origin: [XbibzOfficial777/sqlmap-xbibz](https://github.com/XbibzOfficial777/sqlmap-xbibz).

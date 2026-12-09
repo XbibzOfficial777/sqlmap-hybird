@@ -1,0 +1,446 @@
+//go:build cgo
+
+// Package kernel binds the Rust xqlmap kernel to Go through cgo.
+//
+// ABI contract (see kernel/src/ffi.rs):
+//   - every kernel call is JSON-in / JSON-out;
+//   - the returned pointer is owned by Rust and MUST be released with xk_free;
+//   - callbacks receive a NUL-terminated UTF-8 C string.
+//
+// Build: the static archive is produced by `kernel/build.sh` and placed in
+// ./native/libxqlmap_kernel.a. `go:build` tags let the orchestrator still
+// compile (with a pure-Go fallback) on platforms without the archive.
+package kernel
+
+/*
+#cgo linux,amd64 LDFLAGS: -L${SRCDIR}/native/linux/amd64 -lxqlmap_kernel -lm -ldl -lpthread
+#cgo linux,arm64 LDFLAGS: -L${SRCDIR}/native/linux/arm64 -lxqlmap_kernel -lm -ldl -lpthread
+#cgo android,arm64 LDFLAGS: -L${SRCDIR}/native/android/arm64 -lxqlmap_kernel -lm -ldl
+#cgo android,arm LDFLAGS: -L${SRCDIR}/native/android/arm -lxqlmap_kernel -lm -ldl
+#cgo darwin,amd64 LDFLAGS: -L${SRCDIR}/native/darwin/amd64 -lxqlmap_kernel -lm -framework Security -framework CoreFoundation
+#cgo darwin,arm64 LDFLAGS: -L${SRCDIR}/native/darwin/arm64 -lxqlmap_kernel -lm -framework Security -framework CoreFoundation
+#cgo windows,amd64 LDFLAGS: -L${SRCDIR}/native/windows/amd64 -lxqlmap_kernel -lws2_32 -luserenv -lbcrypt -lntdll
+#cgo windows,arm64 LDFLAGS: -L${SRCDIR}/native/windows/arm64 -lxqlmap_kernel -lws2_32 -luserenv -lbcrypt -lntdll
+#include <stdlib.h>
+#include <stdint.h>
+
+typedef int (*xk_event_cb)(void* ud, const char* event, size_t len);
+
+typedef struct {
+	void* events;
+	void* http;
+	void* ud;
+} xk_ctx;
+
+char* xk_version(void);
+char* xk_selftest(void);
+void  xk_free(char* p);
+
+char* xk_tamper_list(void);
+char* xk_tamper_apply(const char* json);
+char* xk_tamper_escalate(xk_ctx* ctx, const char* json);
+char* xk_tamper_import(const char* json);
+char* xk_tamper_register(const char* json);
+char* xk_tamper_custom_list(void);
+
+char* xk_waf_fingerprint(const char* json);
+char* xk_param_discover(const char* json);
+char* xk_probe_matrix(const char* json);
+char* xk_probe_verdict(const char* json);
+char* xk_diff(const char* json);
+char* xk_blind_extract(xk_ctx* ctx, const char* json);
+char* xk_time_oracle(const char* json);
+*/
+import "C"
+
+import (
+	"encoding/json"
+	"errors"
+	"sync"
+	"unsafe"
+)
+
+// Event is emitted by the kernel during long-running walks.
+type Event struct {
+	Type    string   `json:"type"`
+	Stage   int      `json:"stage,omitempty"`
+	Chain   []string `json:"chain,omitempty"`
+	Payload string   `json:"payload,omitempty"`
+	Raw     string   `json:"-"`
+}
+
+// ErrTrue is returned by an oracle Handler to answer "predicate is true".
+// Any other non-nil error aborts the walk.
+var ErrTrue = errors.New("oracle: true")
+
+// Handler receives kernel events. Returning ErrTrue answers true for oracle
+// events; any other error cancels the walk.
+type Handler func(Event) error
+
+var (
+	mu       sync.Mutex
+	handlers         = map[uintptr]Handler{}
+	nextUD   uintptr = 1
+)
+
+// ctxID reads the handler id out of the C-allocated context block. The id is
+// stored as a uint64 inside memory Rust never touches, so no Go pointer ever
+// crosses the boundary (and no uintptr -> unsafe.Pointer conversion).
+func ctxID(ud unsafe.Pointer) uintptr {
+	return uintptr(*(*C.uint64_t)(ud))
+}
+
+//export xqlmapGoEvent
+func xqlmapGoEvent(ud unsafe.Pointer, ev *C.char, n C.size_t) C.int {
+	if ud == nil {
+		return -1
+	}
+	mu.Lock()
+	h := handlers[ctxID(ud)]
+	mu.Unlock()
+	if h == nil {
+		return 0
+	}
+	raw := C.GoStringN(ev, C.int(n))
+	var e Event
+	e.Raw = raw
+	_ = json.Unmarshal([]byte(raw), &e)
+	switch err := h(e); {
+	case err == nil:
+		return 0
+	case errors.Is(err, ErrTrue):
+		return 1
+	default:
+		return -1
+	}
+}
+
+//export xqlmapGoHTTP
+func xqlmapGoHTTP(ud unsafe.Pointer, req *C.char, n C.size_t, out **C.char, outLen *C.size_t) C.int {
+	_ = ud
+	_ = C.GoStringN(req, C.int(n))
+	*out = nil
+	*outLen = 0
+	return 1 // not wired: HTTP stays in Go by design
+}
+
+// newCtx allocates the C-side context struct holding the handler id.
+func newCtx(id uintptr) (*C.xk_ctx, func()) {
+	idp := (*C.uint64_t)(C.calloc(1, C.size_t(unsafe.Sizeof(C.uint64_t(0)))))
+	*idp = C.uint64_t(id)
+	ctx := (*C.xk_ctx)(C.calloc(1, C.size_t(unsafe.Sizeof(C.xk_ctx{}))))
+	ctx.ud = unsafe.Pointer(idp)
+	return ctx, func() {
+		C.free(unsafe.Pointer(idp))
+		C.free(unsafe.Pointer(ctx))
+	}
+}
+
+func register(h Handler) uintptr {
+	mu.Lock()
+	defer mu.Unlock()
+	id := nextUD
+	nextUD++
+	handlers[id] = h
+	return id
+}
+
+func unregister(id uintptr) {
+	mu.Lock()
+	delete(handlers, id)
+	mu.Unlock()
+}
+
+// run performs the JSON round-trip and frees the Rust allocation.
+func run(fn func(*C.char) *C.char, payload any) ([]byte, error) {
+	var in *C.char
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		in = C.CString(string(b))
+		defer C.free(unsafe.Pointer(in))
+	}
+	p := fn(in)
+	if p == nil {
+		return nil, errors.New("kernel returned nil")
+	}
+	defer C.xk_free(p)
+	return []byte(C.GoString(p)), nil
+}
+
+func cstr(p *C.char) string {
+	defer C.xk_free(p)
+	return C.GoString(p)
+}
+
+// Version describes the linked kernel.
+func Version() (map[string]any, error) {
+	var m map[string]any
+	err := json.Unmarshal([]byte(cstr(C.xk_version())), &m)
+	return m, err
+}
+
+// SelfTest proves the FFI link is alive and returns kernel stats.
+func SelfTest() (map[string]any, error) {
+	var m map[string]any
+	err := json.Unmarshal([]byte(cstr(C.xk_selftest())), &m)
+	return m, err
+}
+
+// TamperRule is the metadata of one native rule.
+type TamperRule struct {
+	Name         string `json:"name"`
+	Desc         string `json:"desc"`
+	Strength     int    `json:"strength"`
+	Precondition string `json:"precondition"`
+	Ops          int    `json:"ops"`
+}
+
+// TamperList returns the native rule set.
+func TamperList() ([]TamperRule, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_tamper_list() }, nil)
+	if err != nil {
+		return nil, err
+	}
+	var v struct {
+		Rules []TamperRule `json:"rules"`
+	}
+	return v.Rules, json.Unmarshal(b, &v)
+}
+
+// TamperApply applies an explicit chain (or a ladder stage when Chain is empty).
+func TamperApply(payload string, chain []string, stage int) (string, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_tamper_apply(in) }, map[string]any{
+		"payload": payload, "chain": chain, "stage": stage,
+	})
+	if err != nil {
+		return "", err
+	}
+	var v struct {
+		Payload string `json:"payload"`
+		Error   string `json:"error"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return "", err
+	}
+	if v.Error != "" {
+		return "", errors.New(v.Error)
+	}
+	return v.Payload, nil
+}
+
+// TamperEscalate walks the escalation ladder, emitting a test event per stage.
+func TamperEscalate(payload string, maxStage int, h Handler) (map[string]any, error) {
+	id := register(h)
+	defer unregister(id)
+	ctx, free := newCtx(id)
+	defer free()
+	b, err := run(func(in *C.char) *C.char {
+		return C.xk_tamper_escalate(ctx, in)
+	}, map[string]any{"payload": payload, "max_stage": maxStage})
+	if err != nil {
+		return nil, err
+	}
+	var v map[string]any
+	return v, json.Unmarshal(b, &v)
+}
+
+// TamperImport converts an original sqlmap tamper/*.py source into a rule.
+func TamperImport(name, source string) (map[string]any, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_tamper_import(in) }, map[string]any{
+		"name": name, "source": source,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var v map[string]any
+	return v, json.Unmarshal(b, &v)
+}
+
+// Response is one HTTP response handed to the WAF engine.
+type Response struct {
+	URL     string            `json:"url"`
+	Status  int               `json:"status"`
+	Headers map[string]string `json:"headers"`
+	Body    string            `json:"body"`
+}
+
+// WAFMatch is a single fingerprint hit.
+type WAFMatch struct {
+	Name       string   `json:"name"`
+	Vendor     string   `json:"vendor"`
+	Confidence int      `json:"confidence"`
+	Evidence   string   `json:"evidence"`
+	Bypass     []string `json:"bypass"`
+	Layer      string   `json:"layer"`
+}
+
+// WAFResult is the fingerprint verdict.
+type WAFResult struct {
+	Detected   bool       `json:"detected"`
+	WAF        *WAFMatch  `json:"waf"`
+	Matches    []WAFMatch `json:"matches"`
+	Signatures int        `json:"signatures"`
+}
+
+// WAFingerprint runs the passive multi-layer signature scan.
+func WAFingerprint(resps []Response, minConfidence int) (*WAFResult, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_waf_fingerprint(in) }, map[string]any{
+		"responses": resps, "min_confidence": minConfidence,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var v WAFResult
+	return &v, json.Unmarshal(b, &v)
+}
+
+// Candidate is a discovered injectable-target candidate.
+type Candidate struct {
+	URL      string   `json:"url"`
+	Host     string   `json:"host"`
+	Path     string   `json:"path"`
+	Params   []string `json:"params"`
+	Score    int      `json:"score"`
+	Priority string   `json:"priority"`
+	Reasons  []string `json:"reasons"`
+}
+
+// ParamDiscover ranks raw URLs into prioritized candidates.
+func ParamDiscover(urls []string, minScore, max int) ([]Candidate, map[string]any, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_param_discover(in) }, map[string]any{
+		"urls": urls, "min_score": minScore, "max": max, "dedupe_shape": true,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	var v struct {
+		Candidates []Candidate    `json:"candidates"`
+		Stats      map[string]any `json:"stats"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, nil, err
+	}
+	return v.Candidates, v.Stats, nil
+}
+
+// ProbeMatrix builds the boundary payload matrix for a parameter.
+func ProbeMatrix(param, value string) (map[string]any, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_probe_matrix(in) }, map[string]any{
+		"param": param, "param_value": value,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var v map[string]any
+	return v, json.Unmarshal(b, &v)
+}
+
+// ProbeVerdict scores boundary results into injectability verdicts.
+func ProbeVerdict(results []map[string]any, tolerance int) (map[string]any, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_probe_verdict(in) }, map[string]any{
+		"results": results, "len_tolerance": tolerance,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var v map[string]any
+	return v, json.Unmarshal(b, &v)
+}
+
+// Diff compares two response bodies.
+func Diff(a, b string) (map[string]any, error) {
+	bts, err := run(func(in *C.char) *C.char { return C.xk_diff(in) }, map[string]any{"a": a, "b": b})
+	if err != nil {
+		return nil, err
+	}
+	var v map[string]any
+	return v, json.Unmarshal(bts, &v)
+}
+
+// TimeOracle decides whether a measured delay is a real time-based injection.
+func TimeOracle(baseline, delayed []float64, expectedMs float64) (map[string]any, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_time_oracle(in) }, map[string]any{
+		"baseline": baseline, "delayed": delayed, "expected_delay_ms": expectedMs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var v map[string]any
+	return v, json.Unmarshal(b, &v)
+}
+
+// BlindExtract runs the native bisection extraction loop.
+func BlindExtract(template string, index, maxLen int, alphabet string, h Handler) (map[string]any, error) {
+	id := register(h)
+	defer unregister(id)
+	ctx, free := newCtx(id)
+	defer free()
+	b, err := run(func(in *C.char) *C.char { return C.xk_blind_extract(ctx, in) }, map[string]any{
+		"template": template, "index": index, "max_len": maxLen, "alphabet": alphabet,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var v map[string]any
+	return v, json.Unmarshal(b, &v)
+}
+
+// CustomRule is a tamper rule registered at runtime.
+type CustomRule struct {
+	Name  string     `json:"name"`
+	Desc  string     `json:"description"`
+	Ops   [][]string `json:"ops"`
+	Regex bool       `json:"regex"`
+}
+
+// TamperRegister adds imported rules to the kernel registry.
+func TamperRegister(rules []CustomRule) (int, error) {
+	payload := map[string]any{"rules": []map[string]any{}}
+	list := make([]map[string]any, 0, len(rules))
+	for _, r := range rules {
+		ops := make([][2]string, 0, len(r.Ops))
+		for _, o := range r.Ops {
+			if len(o) != 2 {
+				continue
+			}
+			ops = append(ops, [2]string{o[0], o[1]})
+		}
+		list = append(list, map[string]any{
+			"name": r.Name, "description": r.Desc, "ops": ops,
+			"regex": r.Regex, "precondition": "always", "strength": 5,
+		})
+	}
+	payload["rules"] = list
+	b, err := run(func(in *C.char) *C.char { return C.xk_tamper_register(in) }, payload)
+	if err != nil {
+		return 0, err
+	}
+	var v struct {
+		Registered int    `json:"registered"`
+		Error      string `json:"error"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return 0, err
+	}
+	if v.Error != "" {
+		return 0, errors.New(v.Error)
+	}
+	return v.Registered, nil
+}
+
+// TamperCustomList returns every runtime-registered rule.
+func TamperCustomList() ([]CustomRule, error) {
+	p := C.xk_tamper_custom_list()
+	if p == nil {
+		return nil, errors.New("kernel returned nil")
+	}
+	defer C.xk_free(p)
+	var v struct {
+		Rules []CustomRule `json:"rules"`
+	}
+	err := json.Unmarshal([]byte(C.GoString(p)), &v)
+	return v.Rules, err
+}

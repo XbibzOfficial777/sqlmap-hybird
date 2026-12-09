@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  kernel:
+    name: Kernel (Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kernel
+      - name: fmt
+        run: cargo fmt --manifest-path kernel/Cargo.toml --check
+      - name: clippy
+        run: cargo clippy --manifest-path kernel/Cargo.toml --all-targets -- -D warnings
+      - name: test
+        run: cargo test --manifest-path kernel/Cargo.toml --release
+      - name: build staticlib
+        run: cargo build --manifest-path kernel/Cargo.toml --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-linux-amd64
+          path: kernel/target/release/libxqlmap_kernel.a
+
+  go:
+    name: Orchestrator (Go)
+    runs-on: ubuntu-latest
+    needs: kernel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-linux-amd64
+          path: internal/kernel/native/linux/amd64
+      - name: vet
+        run: go vet ./...
+      - name: fmt
+        run: test -z "$(gofmt -l . | grep -v '^vendor/')"
+      - name: unit tests
+        run: go test ./...
+      - name: integration tests
+        run: go test -tags integration ./internal/scan/ -run Integration -v
+      - name: build
+        run: CGO_ENABLED=1 go build -trimpath -o bin/xqlmap ./cmd/xqlmap
+      - name: selftest
+        run: ./bin/xqlmap --selftest
+      - name: benchmarks
+        run: go test -run XXX -bench . -benchmem ./bench/ | tee bench-go.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-go
+          path: bench-go.txt
+
+  no-cgo:
+    name: Degraded build (no cgo)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.24" }
+      - run: CGO_ENABLED=0 go build -o /tmp/xqlmap ./cmd/xqlmap
+      - run: /tmp/xqlmap --version
+
+  cross:
+    name: Cross-compile kernels
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+          - aarch64-linux-android
+          - x86_64-pc-windows-gnu
+          - aarch64-pc-windows-gnullvm
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: kernel }
+      - name: Install cross linkers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-mingw-w64-x86-64 musl-tools
+      - name: Build
+        run: ./scripts/build-kernel.sh
+        env:
+          TRIPLES: ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.target }}
+          path: internal/kernel/native/**

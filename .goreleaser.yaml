@@ -1,0 +1,70 @@
+version: 2
+
+project_name: xqlmap
+
+before:
+  hooks:
+    - ./scripts/build-kernel.sh all
+
+builds:
+  - id: xqlmap
+    main: ./cmd/xqlmap
+    binary: xqlmap
+    env:
+      - CGO_ENABLED=1
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.buildVersion={{ .Version }}
+    goos: [linux, darwin, windows, android]
+    goarch: [amd64, arm64]
+    ignore:
+      # kernel archives are staged per pair; skip the pairs we do not ship
+      - goos: darwin
+        goarch: amd64
+        # apple silicon + intel both shipped, keep this comment for clarity
+      - goos: android
+        goarch: amd64
+    overrides:
+      - goos: linux
+        goarch: amd64
+        goarm: ""
+        env: [CGO_ENABLED=1, CC=x86_64-linux-gnu-gcc]
+      - goos: linux
+        goarch: arm64
+        env: [CGO_ENABLED=1, CC=aarch64-linux-gnu-gcc]
+      - goos: darwin
+        goarch: amd64
+        env: [CGO_ENABLED=1, CC=o64-clang]
+      - goos: darwin
+        goarch: arm64
+        env: [CGO_ENABLED=1, CC=oa64-clang]
+      - goos: windows
+        goarch: amd64
+        env: [CGO_ENABLED=1, CC=x86_64-w64-mingw32-gcc]
+      - goos: android
+        goarch: arm64
+        env: [CGO_ENABLED=1, CC=aarch64-linux-android21-clang]
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - install.sh
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^ci:"]
+
+release:
+  draft: false
+  prerelease: auto

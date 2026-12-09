@@ -1,0 +1,435 @@
+// Package cli parses a sqlmap-compatible command line plus the v3.0
+// xqlmap-specific flags. A hand-rolled parser is used (not stdlib flag) so we
+// can accept `-u URL`, `--url=URL`, repeated flags, and sqlmap's short forms
+// exactly as users expect.
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+const Version = "3.1.0"
+
+// Options is the fully-resolved run configuration.
+type Options struct {
+	URL       string
+	URLs      []string // additional targets from -m / positional
+	Data      string
+	Method    string
+	Cookie    string
+	Param     string // -p explicit parameters
+	Skip      string // --skip params
+	Headers   map[string]string
+	UserAgent string
+	RandomUA  bool
+
+	Level int
+	Risk  int
+
+	Batch        bool
+	Technique    string // BEUSTQ
+	DBMS         string
+	Tamper       []string
+	TamperImport string // directory of original sqlmap tamper/*.py to import
+	Threads      int
+	DelayMS      int
+	TimeoutMS    int
+	Retries      int
+	Proxy        string
+	FollowRedir  bool
+	Insecure     bool
+
+	// v3.0 features
+	Auto        bool
+	Spider      bool
+	SpiderDepth int
+	WAFDetect   bool
+	Escalate    int
+	MaxTargets  int
+	MinScore    int
+	DumpParams  bool
+
+	// enumeration intents (kept, drives the enumeration module)
+	EnumDBS     bool
+	EnumTables  bool
+	EnumColumns bool
+	Dump        bool
+	DB          string
+	Table       string
+
+	// output
+	OutputDir   string
+	JSON        bool
+	Silent      bool
+	Verbose     int
+	SessionFile string
+	Flush       bool
+	ConfigFile  string
+
+	ShowHelp    bool
+	ShowVersion bool
+	SelfTest    bool
+	Doctor      bool
+}
+
+func Defaults() *Options {
+	return &Options{
+		Headers:     map[string]string{},
+		Level:       1,
+		Risk:        1,
+		Method:      "GET",
+		Technique:   "BEUSTQ",
+		Threads:     10,
+		TimeoutMS:   15000,
+		Retries:     3,
+		FollowRedir: true,
+		SpiderDepth: 2,
+		WAFDetect:   true,
+		Escalate:    3,
+		MaxTargets:  50,
+		MinScore:    25,
+	}
+}
+
+type spec struct {
+	name  string
+	short string
+	kind  string // string|int|bool|list
+	apply func(o *Options, v string) error
+	help  string
+}
+
+func specs() []spec {
+	return []spec{
+		{"url", "u", "string", nil, "Target URL"},
+		{"data", "d", "string", nil, "POST data"},
+		{"cookie", "", "string", nil, "HTTP Cookie header"},
+		{"param", "p", "string", nil, "Testable parameters"},
+		{"method", "", "string", nil, "HTTP method"},
+		{"header", "H", "list", nil, "Extra header (Key: Value), repeatable"},
+		{"user-agent", "", "string", nil, "User-Agent string"},
+		{"random-agent", "", "bool", nil, "Pick a random modern User-Agent"},
+		{"level", "", "int", nil, "Test level 1-5 (default 1)"},
+		{"risk", "", "int", nil, "Risk 1-3 (default 1)"},
+		{"batch", "", "bool", nil, "Never ask for input"},
+		{"technique", "", "string", nil, "Techniques to use (BEUSTQ)"},
+		{"dbms", "", "string", nil, "Force back-end DBMS"},
+		{"tamper", "", "list", nil, "Tamper chain, comma separated"},
+		{"tamper-import", "", "string", nil, "Import tamper/*.py scripts from a directory"},
+		{"threads", "", "int", nil, "Concurrent requests (default 10)"},
+		{"delay", "", "int", nil, "Delay between requests in ms"},
+		{"timeout", "", "int", nil, "Request timeout in ms"},
+		{"retries", "", "int", nil, "Retries per request"},
+		{"proxy", "", "string", nil, "HTTP/SOCKS proxy"},
+		{"follow-redirects", "", "bool", nil, "Follow redirects"},
+		{"insecure", "", "bool", nil, "Skip TLS verification"},
+		{"auto", "", "bool", nil, "Fully automated v3.0 mode"},
+		{"spider", "", "bool", nil, "ParamSpider-style discovery"},
+		{"spider-depth", "", "int", nil, "Crawl depth (default 2)"},
+		{"waf", "", "bool", nil, "WAF fingerprinting"},
+		{"escalate", "", "int", nil, "Max tamper escalation stage 0-6"},
+		{"max-targets", "", "int", nil, "Cap tested candidates"},
+		{"min-score", "", "int", nil, "Minimum candidate score"},
+		{"dump-params", "", "bool", nil, "Print discovered params and exit"},
+		{"dbs", "", "bool", nil, "Enumerate databases"},
+		{"tables", "", "bool", nil, "Enumerate tables"},
+		{"columns", "", "bool", nil, "Enumerate columns"},
+		{"dump", "", "bool", nil, "Dump table entries"},
+		{"db", "", "string", nil, "Database name"},
+		{"table", "", "string", nil, "Table name"},
+		{"output-dir", "", "string", nil, "Write results here"},
+		{"json", "", "bool", nil, "Machine-readable output"},
+		{"silent", "", "bool", nil, "Suppress banner and info"},
+		{"verbose", "v", "int", nil, "Verbosity 0-6"},
+		{"session-file", "", "string", nil, "Session store path"},
+		{"flush", "", "bool", nil, "Delete session data before run"},
+		{"config", "", "string", nil, "Config file (key = value)"},
+		{"help", "h", "bool", nil, "Show help"},
+		{"version", "", "bool", nil, "Show version"},
+		{"selftest", "", "bool", nil, "Run engine self-test"},
+		{"doctor", "", "bool", nil, "Check environment and kernel"},
+	}
+}
+
+// Parse turns argv into Options. It is intentionally permissive: unknown flags
+// are an error (so typos fail loudly) but values may be `--flag=v` or `--flag v`.
+func Parse(argv []string) (*Options, error) {
+	o := Defaults()
+	sp := specs()
+	// Assign typed setters.
+	for i := range sp {
+		dst := sp[i].name
+		switch dst {
+		case "url":
+			sp[i].apply = func(o *Options, v string) error { o.URL = v; return nil }
+		case "data":
+			sp[i].apply = func(o *Options, v string) error { o.Data = v; return nil }
+		case "cookie":
+			sp[i].apply = func(o *Options, v string) error { o.Cookie = v; return nil }
+		case "param":
+			sp[i].apply = func(o *Options, v string) error { o.Param = v; return nil }
+		case "method":
+			sp[i].apply = func(o *Options, v string) error { o.Method = strings.ToUpper(v); return nil }
+		case "header":
+			sp[i].apply = func(o *Options, v string) error {
+				k, val, ok := strings.Cut(v, ":")
+				if !ok {
+					return fmt.Errorf("header must be 'Key: Value', got %q", v)
+				}
+				o.Headers[strings.TrimSpace(k)] = strings.TrimSpace(val)
+				return nil
+			}
+		case "user-agent":
+			sp[i].apply = func(o *Options, v string) error { o.UserAgent = v; return nil }
+		case "random-agent":
+			sp[i].apply = func(o *Options, v string) error { o.RandomUA = truthy(v); return nil }
+		case "level":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.Level, v, 1, 5) }
+		case "risk":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.Risk, v, 1, 3) }
+		case "batch":
+			sp[i].apply = func(o *Options, v string) error { o.Batch = truthy(v); return nil }
+		case "technique":
+			sp[i].apply = func(o *Options, v string) error { o.Technique = strings.ToUpper(v); return nil }
+		case "dbms":
+			sp[i].apply = func(o *Options, v string) error { o.DBMS = strings.ToLower(v); return nil }
+		case "tamper":
+			sp[i].apply = func(o *Options, v string) error {
+				for _, t := range strings.Split(v, ",") {
+					if t = strings.TrimSpace(t); t != "" {
+						o.Tamper = append(o.Tamper, t)
+					}
+				}
+				return nil
+			}
+		case "tamper-import":
+			sp[i].apply = func(o *Options, v string) error { o.TamperImport = v; return nil }
+		case "threads":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.Threads, v, 1, 512) }
+		case "delay":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.DelayMS, v, 0, 600000) }
+		case "timeout":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.TimeoutMS, v, 100, 600000) }
+		case "retries":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.Retries, v, 0, 20) }
+		case "proxy":
+			sp[i].apply = func(o *Options, v string) error { o.Proxy = v; return nil }
+		case "follow-redirects":
+			sp[i].apply = func(o *Options, v string) error { o.FollowRedir = truthy(v); return nil }
+		case "insecure":
+			sp[i].apply = func(o *Options, v string) error { o.Insecure = truthy(v); return nil }
+		case "auto":
+			sp[i].apply = func(o *Options, v string) error { o.Auto = truthy(v); return nil }
+		case "spider":
+			sp[i].apply = func(o *Options, v string) error { o.Spider = truthy(v); return nil }
+		case "spider-depth":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.SpiderDepth, v, 0, 5) }
+		case "waf":
+			sp[i].apply = func(o *Options, v string) error { o.WAFDetect = truthy(v); return nil }
+		case "escalate":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.Escalate, v, 0, 6) }
+		case "max-targets":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.MaxTargets, v, 1, 10000) }
+		case "min-score":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.MinScore, v, 0, 100) }
+		case "dump-params":
+			sp[i].apply = func(o *Options, v string) error { o.DumpParams = truthy(v); return nil }
+		case "dbs":
+			sp[i].apply = func(o *Options, v string) error { o.EnumDBS = truthy(v); return nil }
+		case "tables":
+			sp[i].apply = func(o *Options, v string) error { o.EnumTables = truthy(v); return nil }
+		case "columns":
+			sp[i].apply = func(o *Options, v string) error { o.EnumColumns = truthy(v); return nil }
+		case "dump":
+			sp[i].apply = func(o *Options, v string) error { o.Dump = truthy(v); return nil }
+		case "db":
+			sp[i].apply = func(o *Options, v string) error { o.DB = v; return nil }
+		case "table":
+			sp[i].apply = func(o *Options, v string) error { o.Table = v; return nil }
+		case "output-dir":
+			sp[i].apply = func(o *Options, v string) error { o.OutputDir = v; return nil }
+		case "json":
+			sp[i].apply = func(o *Options, v string) error { o.JSON = truthy(v); return nil }
+		case "silent":
+			sp[i].apply = func(o *Options, v string) error { o.Silent = truthy(v); return nil }
+		case "verbose":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.Verbose, v, 0, 6) }
+		case "session-file":
+			sp[i].apply = func(o *Options, v string) error { o.SessionFile = v; return nil }
+		case "flush":
+			sp[i].apply = func(o *Options, v string) error { o.Flush = truthy(v); return nil }
+		case "config":
+			sp[i].apply = func(o *Options, v string) error { o.ConfigFile = v; return nil }
+		case "help":
+			sp[i].apply = func(o *Options, v string) error { o.ShowHelp = truthy(v); return nil }
+		case "version":
+			sp[i].apply = func(o *Options, v string) error { o.ShowVersion = truthy(v); return nil }
+		case "selftest":
+			sp[i].apply = func(o *Options, v string) error { o.SelfTest = truthy(v); return nil }
+		case "doctor":
+			sp[i].apply = func(o *Options, v string) error { o.Doctor = truthy(v); return nil }
+		}
+	}
+	index := map[string]*spec{}
+	for i := range sp {
+		index["--"+sp[i].name] = &sp[i]
+		if sp[i].short != "" {
+			index["-"+sp[i].short] = &sp[i]
+		}
+	}
+	i := 0
+	for i < len(argv) {
+		arg := argv[i]
+		if arg == "--" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			o.URLs = append(o.URLs, arg)
+			i++
+			continue
+		}
+		name, inline, hasInline := strings.Cut(arg, "=")
+		s, ok := index[name]
+		if !ok {
+			return nil, fmt.Errorf("unknown flag %q (see --help)", name)
+		}
+		isBool := s.kind == "bool"
+		var val string
+		switch {
+		case hasInline:
+			val = inline
+		case isBool:
+			val = "true"
+		case i+1 < len(argv):
+			i++
+			val = argv[i]
+		default:
+			return nil, fmt.Errorf("flag %s needs a value", name)
+		}
+		if err := s.apply(o, val); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		i++
+	}
+	return o, o.Validate()
+}
+
+func setInt(dst *int, v string, lo, hi int) error {
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return fmt.Errorf("expected integer, got %q", v)
+	}
+	if n < lo || n > hi {
+		return fmt.Errorf("value %d out of range [%d,%d]", n, lo, hi)
+	}
+	*dst = n
+	return nil
+}
+
+func truthy(v string) bool {
+	switch strings.ToLower(v) {
+	case "", "1", "true", "yes", "on", "y":
+		return true
+	}
+	return false
+}
+
+// Validate checks the invariants the rest of the engine relies on.
+func (o *Options) Validate() error {
+	if o.ShowHelp || o.ShowVersion || o.SelfTest || o.Doctor {
+		return nil
+	}
+	if o.URL == "" && len(o.URLs) == 0 && !o.Spider {
+		return errors.New("no target given: use -u <url>, a positional URL, or --spider with a seed")
+	}
+	if o.Data != "" && o.Method == "GET" {
+		o.Method = "POST"
+	}
+	for _, c := range o.Technique {
+		if !strings.ContainsRune("BEUSTQ", c) {
+			return fmt.Errorf("invalid technique %q (allowed: BEUSTQ)", string(c))
+		}
+	}
+	switch {
+	case strings.ToLower(o.Technique) == "b" && !strings.ContainsAny("BEUSTQ", "B"):
+		return errors.New("bad technique")
+	}
+	if o.Auto {
+		// --auto implies the full pipeline; level/risk are chosen adaptively.
+		o.Spider = o.Spider || o.URL != ""
+		o.WAFDetect = true
+		o.Batch = true
+		if o.Level < 2 {
+			o.Level = 2
+		}
+	}
+	return nil
+}
+
+// Targets returns the primary URL list to test.
+func (o *Options) Targets() []string {
+	var t []string
+	if o.URL != "" {
+		t = append(t, o.URL)
+	}
+	t = append(t, o.URLs...)
+	return t
+}
+
+// Help renders the CLI reference.
+func Help() string {
+	return `xqlmap ` + Version + ` — Rust+Go SQL injection engine (sqlmap-compatible)
+
+TARGET
+  -u, --url=URL            target URL
+  -d, --data=DATA          POST body
+  --cookie=COOKIE          Cookie header
+  -p, --param=PARAMS       parameters to test
+  --method=METHOD          HTTP method (auto POST when --data is set)
+  -H, --header="K: V"      extra header (repeatable)
+  --random-agent           rotate a realistic User-Agent
+  --proxy=URL              HTTP/SOCKS proxy
+  --timeout=MS             per-request timeout (default 15000)
+  --retries=N              retries with exponential backoff (default 3)
+  --threads=N              concurrency (default 10)
+  --delay=MS               fixed delay between requests
+
+INJECTION
+  --level=1..5             test breadth (default 1)
+  --risk=1..3              payload aggressiveness (default 1)
+  --technique=BEUSTQ       B=boolean E=error U=union S=stacked T=time Q=inline
+  --dbms=NAME              force back-end DBMS
+  --tamper=a,b,c           tamper chain (native Rust rules or imported .py)
+  --escalate=0..6          progressive tamper escalation depth
+
+V3 ENGINE
+  --auto                   full pipeline: WAF → spider → detect → tamper
+  --spider                 ParamSpider-style parameter discovery
+  --spider-depth=N         crawl depth (default 2)
+  --waf                    WAF fingerprinting (default on)
+  --dump-params            print discovered parameters and exit
+  --max-targets=N          cap candidates (default 50)
+  --min-score=N            candidate score floor (default 25)
+
+ENUMERATION
+  --dbs --tables --columns --dump        enumeration goals
+  --db=NAME --table=NAME                 scope them
+
+OUTPUT
+  --output-dir=DIR         write JSON/text artifacts
+  --json                   machine-readable JSON lines
+  --silent                 suppress banner/info
+  -v, --verbose=0..6       verbosity
+  --session-file=PATH      session store
+  --flush                  wipe session first
+
+MISC
+  --selftest               verify the Rust kernel link
+  --doctor                 environment + kernel diagnostics
+  --version  -h, --help
+`
+}

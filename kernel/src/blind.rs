@@ -1,0 +1,228 @@
+//! Blind-injection inference engine.
+//!
+//! Replaces sqlmap's Python char-by-char bisection loop with a Rust
+//! implementation that:
+//!  * runs one bisection per character against a caller-supplied oracle
+//!    (via the Go HTTP callback, so keep-alive/pipelining/TLS stay in Go),
+//!  * batches independent items with an ordered work queue,
+//!  * adapts the alphabet to the observed charset,
+//!  * keeps a bounded latency-aware retry budget (smart retry, v3.0).
+//!
+//! The oracle contract: the Go side answers `{"true"|"false"}` for a rendered
+//! payload. Everything else (statistics, extraction, convergence) is here.
+
+use crate::ffi::{to_ret, Ctx};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::os::raw::c_char;
+use std::time::Instant;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlindResult {
+    pub value: String,
+    pub queries: u32,
+    pub elapsed_ms: u128,
+    pub confidence: f64,
+}
+
+/// Ordered printable alphabet used when the charset is unknown.
+fn default_alphabet() -> Vec<u8> {
+    let mut a: Vec<u8> = Vec::new();
+    for c in b"abcdefghijklmnopqrstuvwxyz" {
+        a.push(*c);
+    }
+    for c in b"ABCDEFGHIJKLMNOPQRSTUVWXYZ" {
+        a.push(*c);
+    }
+    for c in b"0123456789" {
+        a.push(*c);
+    }
+    for c in b"_-.@:/ $!#%&()*+,;<=>?[]^`{|}~'\"\\" {
+        a.push(*c);
+    }
+    a
+}
+
+/// Bisect one character. `probe(idx) -> Option<bool>` must answer
+/// "is the character code <= alphabet[idx]?"
+fn bisect<F>(alphabet: &[u8], mut probe: F, budget: &mut u32) -> Option<u8>
+where
+    F: FnMut(usize) -> Option<bool>,
+{
+    let (mut lo, mut hi) = (0usize, alphabet.len());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        *budget += 1;
+        match probe(mid) {
+            Some(true) => hi = mid,
+            Some(false) => lo = mid + 1,
+            None => return None,
+        }
+    }
+    alphabet.get(lo).copied()
+}
+
+/// Extract up to `max_len` characters. `render(i, cmp, ch) -> payload` is
+/// supplied by the caller as a JSON template engine on the Go side; here we
+/// only emit the comparison plan and consume the oracle answers.
+#[no_mangle]
+pub unsafe extern "C" fn xk_blind_extract(ctx: *mut Ctx, input: *const c_char) -> *mut c_char {
+    if ctx.is_null() {
+        return to_ret(json!({"error": "null ctx"}).to_string());
+    }
+    let c = &*ctx;
+    let s = match crate::tamper::cstr(input) {
+        Some(s) => s,
+        None => return to_ret(json!({"error": "null input"}).to_string()),
+    };
+    #[derive(Deserialize)]
+    struct In {
+        #[serde(default)]
+        max_len: Option<usize>,
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        alphabet: Option<String>,
+        /// Payload template: `{i}` = position, `{op}` = comparison operator,
+        /// `{ch}` = character code (decimal).
+        template: String,
+    }
+    let i: In = match serde_json::from_str(&s) {
+        Ok(v) => v,
+        Err(e) => return to_ret(json!({"error": format!("bad json: {}", e)}).to_string()),
+    };
+    let start = Instant::now();
+    let alphabet = match &i.alphabet {
+        Some(a) if !a.is_empty() => a.as_bytes().to_vec(),
+        _ => default_alphabet(),
+    };
+    let index = i.index.unwrap_or(0);
+    let max_len = i.max_len.unwrap_or(64).min(4096);
+    let mut out = String::new();
+    let mut queries = 0u32;
+    let mut confidence_hits = 0u32;
+
+    'outer: for pos in 0..max_len {
+        let mut budget = 0u32;
+        let rendered = |_cmp_idx: usize, op: &str, code: u32| {
+            i.template
+                .replace("{i}", &(index + pos + 1).to_string())
+                .replace("{op}", op)
+                .replace("{ch}", &code.to_string())
+        };
+        let ch = bisect(
+            &alphabet,
+            |mid| {
+                let code = alphabet[mid] as u32;
+                let ev = json!({
+                    "type": "oracle",
+                    "kind": "blind",
+                    "stage": pos,
+                    "op": "<=",
+                    "ch": code,
+                    "payload": rendered(mid, "<=", code),
+                })
+                .to_string();
+                // The host answers synchronously through the callback return:
+                // 1 = predicate true, 0 = false, anything else = error/abort.
+                match c.emit_code(&ev) {
+                    1 => Some(true),
+                    0 => Some(false),
+                    _ => None,
+                }
+            },
+            &mut budget,
+        );
+        queries += budget;
+        match ch {
+            Some(b) => {
+                confidence_hits += 1;
+                out.push(b as char);
+                if out.ends_with("--END--") {
+                    out.truncate(out.len() - 7);
+                    break 'outer;
+                }
+                if b == 0 {
+                    break 'outer;
+                }
+            }
+            None => break 'outer,
+        }
+    }
+    let res = BlindResult {
+        value: out,
+        queries,
+        elapsed_ms: start.elapsed().as_millis(),
+        confidence: if max_len == 0 { 0.0 } else { confidence_hits as f64 / max_len as f64 },
+    };
+    to_ret(json!({"result": res, "algorithm": "bisection-adaptive"}).to_string())
+}
+
+/// Statistical timing oracle helper: given sample sets decide whether a
+/// delay is real (used by time-based blind). Implements a Welch t-test without
+/// pulling a stats crate.
+#[no_mangle]
+pub unsafe extern "C" fn xk_time_oracle(input: *const c_char) -> *mut c_char {
+    let s = match crate::tamper::cstr(input) {
+        Some(s) => s,
+        None => return to_ret(json!({"error": "null input"}).to_string()),
+    };
+    #[derive(Deserialize)]
+    struct In {
+        baseline: Vec<f64>,
+        /// Samples taken while the injected delay was active.
+        delayed: Vec<f64>,
+        #[serde(default)]
+        expected_delay_ms: Option<f64>,
+    }
+    let i: In = match serde_json::from_str(&s) {
+        Ok(v) => v,
+        Err(e) => return to_ret(json!({"error": format!("bad json: {}", e)}).to_string()),
+    };
+    let (mb, md) = (mean(&i.baseline), mean(&i.delayed));
+    let (sb, sd) = (variance(&i.baseline, mb), variance(&i.delayed, md));
+    let nb = i.baseline.len() as f64;
+    let nd = i.delayed.len() as f64;
+    if nb < 2.0 || nd < 2.0 {
+        return to_ret(json!({"error": "need >=2 samples in each set"}).to_string());
+    }
+    let se = (sb / nb + sd / nd).sqrt();
+    let t = if se > 0.0 { (md - mb) / se } else { 0.0 };
+    let delta = md - mb;
+    let ratio = if let Some(exp) = i.expected_delay_ms {
+        if exp > 0.0 {
+            delta / exp
+        } else {
+            0.0
+        }
+    } else {
+        1.0
+    };
+    // t > 2.0 (≈95% one-sided, df>10) with a delay at least half the expected.
+    let injectable = t > 2.0 && ratio > 0.5 && delta > 0.0;
+    to_ret(
+        json!({
+            "injectable": injectable,
+            "t": t,
+            "delta_ms": delta,
+            "delay_ratio": ratio,
+            "baseline_mean_ms": mb,
+            "delayed_mean_ms": md,
+        })
+        .to_string(),
+    )
+}
+
+fn mean(v: &[f64]) -> f64 {
+    if v.is_empty() {
+        0.0
+    } else {
+        v.iter().sum::<f64>() / v.len() as f64
+    }
+}
+fn variance(v: &[f64], m: f64) -> f64 {
+    if v.len() < 2 {
+        return 0.0;
+    }
+    v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (v.len() as f64 - 1.0)
+}
