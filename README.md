@@ -86,8 +86,9 @@ xqlmap -u "http://target" --auto                           # WAF → spider → 
 xqlmap -u "http://target" --spider --dump-params           # discovery only
 xqlmap -u "http://target/p?id=1" --tamper=space2comment,randomcase
 xqlmap -u "http://target/p?id=1" --tamper-import ./tamper  # use original .py scripts
-xqlmap -u "http://target/p?id=1" --technique=T --escalate 5
+xqlmap -u "http://target/p?id=1" --technique=BEUST --escalate 4   # keep trying after a hit
 xqlmap -u "http://target/p?id=1" --dbs --tables --db=shop  # enumeration
+xqlmap -u "http://target/p?id=1" --shell               # interactive SQL console
 xqlmap -u "http://target/p?id=1" --json --output-dir out/  # machine output
 xqlmap --selftest ; xqlmap --doctor ; xqlmap --help
 ```
@@ -116,6 +117,43 @@ xqlmap -u "http://t/p?id=1" --tamper=space2comment,struct:case     # mix both wo
 | `struct:hex` | `'AB'` → `0x4142` | ✅ (skips escapes) |
 | `struct:split` | `'abcd'` → `CONCAT('ab','cd')` | ✅ |
 | `struct:collapse` | normalise whitespace | ✅ |
+
+### Interactive SQL console
+
+`--shell` opens a read-only console on the confirmed injection. It answers
+through a **boolean oracle**, so it also works on blind injections where stacked
+queries are unavailable:
+
+```
+$ xqlmap -u "http://target/product?id=1" --batch --shell
+xqlmap SQL shell — mysql · http://target/product?id=1 · param=id
+sql> SELECT version()
+8.0.36-xqlmap
+[10ms]
+sql> \dbs
+shop
+information_schema
+```
+
+Shortcuts: `\dbs`, `\tables`, `\db`, `\user`, `\version`, `\help`, `\q`.
+Only `SELECT` / `WITH` / `SHOW` are accepted — the console cannot write to a
+target.
+
+### Supported DBMS
+
+Fully implemented (**25**), each with its own delay/error/metadata/comment
+grammar:
+
+```
+mysql  mariadb  postgresql  postgres  mssql  oracle  sqlite  db2  firebird
+sybase  informix  h2  hsqldb  derby  cubrid  maxdb  teradata  snowflake
+clickhouse  cockroachdb  redshift  presto  trino  vertica  monetdb
+```
+
+`access` is declared **partial** (flagged in the log: no boolean-blind delay
+grammar). `--dbms` is normalised, so `--dbms=PostgreSQL` and `--dbms=postgres`
+are the same dialect; an unknown name is reported instead of silently falling
+back.
 
 ### REST API (sqlmapapi equivalent)
 
@@ -222,6 +260,7 @@ internal/obfuscate/    structural strategy chains (--tamper=struct:*)
 internal/payload/      resolved payload sets per dialect/risk
 internal/api/          REST task lifecycle
 internal/golden/       recorded fixtures + regression harness
+internal/shell/        interactive read-only SQL console (--shell)
 internal/testserver/   deliberately vulnerable local target (tests only)
 ```
 
@@ -231,6 +270,10 @@ internal/testserver/   deliberately vulnerable local target (tests only)
 char* xk_tamper_apply(const char* json);     // {"payload":..,"chain":[..]} -> {"payload":..}
 char* xk_waf_fingerprint(const char* json);  // {"responses":[..]} -> {"detected":..,"waf":{..}}
 char* xk_blind_extract(xk_ctx*, const char*);// oracle answers via callback return (1=true)
+char* xk_blind_cells(xk_ctx*, const char*);  // multi-cell extraction, newline-joined
+char* xk_sql_dialects(void);                 // supported dialects + partial flags
+char* xk_sql_normalize_dialect(const char*); // "PostgreSQL" -> "postgresql"
+char* xk_sql_shell_expr(const char*);        // wrap a query for the shell's oracle
 void  xk_free(char*);                        // Rust-owned heap; never free() in Go
 ```
 
@@ -253,6 +296,12 @@ asserts:
 - ✅ stacked queries found (second statement rendered a marker)
 - ✅ inline query found (marker appeared *only* with executable-comment syntax)
 - ✅ **no findings on `/clean?id=1` at `--level 3 --risk 3`** (false-positive control)
+- ✅ the interactive shell extracts `SELECT 'abc'` through the boolean oracle
+
+Robustness is covered by a property/fuzz suite in `kernel/tests/fuzz.rs`
+(no panics on random input, literals never corrupted, normalisation idempotent,
+payloads re-lex cleanly, dialect normalisation total). It found three real bugs —
+see `MIGRATION.md` §3.
 
 ---
 

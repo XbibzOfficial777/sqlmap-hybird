@@ -92,6 +92,18 @@ func product(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(time.Duration(n) * time.Second)
 	}
 
+	// Blind extraction: emulate MySQL's ASCII(SUBSTRING((<select>),i,1)) so the
+	// interactive shell can be exercised against a real behaviour.
+	if i := strings.Index(strings.ToUpper(id), "ASCII(SUBSTRING("); i >= 0 {
+		if body := blindEval(id[i:]); body != "" {
+			fmt.Fprint(w, page("Products", body))
+			return
+		}
+		// Debuggable: an unparseable oracle payload is a test-target bug, not a
+		// silently "false" answer.
+		log.Printf("blindEval could not parse: %q", id[i:])
+	}
+
 	// Error-based: a bare quote reaches the DB and blows up.
 	if strings.Contains(id, "'") && !strings.Contains(strings.ToUpper(id), "UNION") &&
 		!strings.Contains(strings.ToUpper(id), "AND ") && !strings.Contains(strings.ToUpper(id), "ORDER BY") {
@@ -150,4 +162,104 @@ func product(w http.ResponseWriter, r *http.Request) {
 // clean is a page with no injectable behaviour (false-positive control).
 func clean(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, page("Welcome", `<p>Nothing to see here.</p>`))
+}
+
+// reBlind matches the shell's oracle payload:
+//
+//	ASCII(SUBSTRING((<expr>),<pos>,1)) <= <code>
+var reBlind = regexp.MustCompile(`(?i)ASCII\(SUBSTRING\(((.+)),(\d+),(\d+)\)\)\s*<=\s*(\d+)`)
+
+// blindEval answers the shell's boolean question against an in-memory table so
+// the interactive console can be tested against real behaviour.
+func blindEval(cond string) string {
+	m := reBlind.FindStringSubmatch(cond)
+	if len(m) != 6 {
+		return ""
+	}
+	// m[1] = "(expr)" with wrapper parens, m[2] = inner, m[3] = start pos,
+	// m[4] = length, m[5] = character code
+	inner, posStr, lenStr, codeStr := m[2], m[3], m[4], m[5]
+	var pos, ln, code int
+	if _, err := fmt.Sscanf(posStr, "%d", &pos); err != nil {
+		return ""
+	}
+	if _, err := fmt.Sscanf(lenStr, "%d", &ln); err != nil || ln < 1 {
+		ln = 1
+	}
+	if _, err := fmt.Sscanf(codeStr, "%d", &code); err != nil {
+		return ""
+	}
+	val := evalScalar(inner)
+	if pos < 1 || pos > len(val) {
+		return "<p>no</p>"
+	}
+	if int(val[pos-1]) <= code {
+		return "<p>ok</p>"
+	}
+	return "<p>no</p>"
+}
+
+// evalScalar understands the shapes the shell sends:
+//
+//	'literal'                      → the literal itself
+//	SELECT 'literal'               → the literal
+//	SELECT <col> FROM <t> ...      → a canned value per column name
+//
+// It must never fall back to returning the raw expression: that would make every
+// oracle question answer "true" and silently corrupt extraction.
+func evalScalar(expr string) string {
+	e := strings.TrimSpace(expr)
+	// strip the single wrapper parenthesis the caller added
+	if strings.HasPrefix(e, "(") && strings.HasSuffix(e, ")") && balanced(e[1:len(e)-1]) {
+		e = strings.TrimSpace(e[1 : len(e)-1])
+	}
+	if strings.HasPrefix(strings.ToUpper(e), "SELECT ") {
+		inner := strings.TrimSpace(e[7:])
+		if i := strings.Index(strings.ToUpper(inner), " FROM "); i > 0 {
+			col := strings.Trim(strings.TrimSpace(inner[:i]), "'`[\"]")
+			switch strings.ToUpper(col) {
+			case "CURRENT_DATABASE", "DATABASE()", "DB_NAME()":
+				return "shop"
+			case "VERSION", "VERSION()":
+				return "8.0.36-xqlmap"
+			case "USER", "CURRENT_USER":
+				return "app@localhost"
+			case "TABLE_NAME", "NAME", "TABLENAME":
+				return "users"
+			case "COLUMN_NAME", "COLNAME":
+				return "password"
+			}
+			return col
+		}
+		e = inner
+	}
+	// a plain string literal
+	if len(e) >= 2 && e[0] == '\'' && e[len(e)-1] == '\'' {
+		return e[1 : len(e)-1]
+	}
+	if i := strings.Index(e, "'"); i > 0 {
+		if j := strings.Index(e[i+1:], "'"); j >= 0 {
+			return e[i+1 : i+1+j]
+		}
+	}
+	if e == "" {
+		return "\x00"
+	}
+	return ""
+}
+
+func balanced(s string) bool {
+	depth := 0
+	for _, c := range s {
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0
 }

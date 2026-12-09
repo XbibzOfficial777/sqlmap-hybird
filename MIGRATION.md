@@ -97,6 +97,22 @@ Bug 4 is the interesting one: it was a *silent* failure — the scan reported
 | 13 | `struct:spaces` did nothing when the payload contained a newline (webform bodies) | `internal/obfuscate` | space strategies normalise whitespace first |
 | 14 | Test target parsed stacked payloads one byte off (`i+8` instead of `i+9`), masking whether the marker really worked | `internal/testserver` | fixed slice offset; the engine is now tested against a *behaving* target |
 
+### Round 3 (fuzzing, dialects, interactive shell)
+
+The fuzzer below found the first three of these on its own; the rest surfaced
+while building the SQL shell on top of the extractor.
+
+| # | Bug | Where | Fix |
+|---|---|---|---|
+| 15 | Lexer panicked on multi-byte input: `&sql[i..i+2]` landed mid-character (`byte index 1 is not a char boundary`). Reachable through reflected input → remote DoS | `kernel/src/sql/lexer.rs` | `sql.get(i..i+2)` + per-character `len_utf8()` advance |
+| 16 | Rewriter merged a separator into a comment: `- --1` became `---1`, which the *next* pass re-read as a line comment and swallowed the payload | `kernel/src/sql/rewriter.rs` | flush the pending separator before emitting a preserved comment |
+| 17 | Blind extractor's alphabet was **unsorted** (`a…z` then `A…Z` then digits), so the bisection compared against non-monotone codes and returned wrong characters (`{{{` instead of `abc`) | `kernel/src/blind.rs` | `sort_unstable()` + `dedup()` on the default and caller-supplied alphabets, with a `debug_assert` that it ascends |
+| 18 | Boolean oracle compared response **lengths**. A target that renders the same template for true and false gives identical lengths, so every answer read as "false" | `internal/shell` | compare response *content* (exact hash, then a prefix/suffix/agreement similarity score) |
+| 19 | Oracle references were derived once from `1=1` / `1=2`, which can take a different code path than the real probes | `internal/shell` | sentinels are re-derived **per query** from the template itself (`ASCII()<=255` true, `<=0` false) |
+| 20 | `xk_ctx.events` was left NULL by the Go binding: `emit_code` jumped to address 0. SIGSEGV across the FFI boundary is not a catchable panic | `internal/kernel/bind.go`, `kernel/src/ffi.rs` | context is wired explicitly; `Ctx.events` is `Option<fn>` and every ctx-taking entry point rejects an unwired context instead of calling NULL |
+| 21 | Kernel errors returned in-band (`{"error": …}`) were swallowed by the Go binding and surfaced as "no rows" | `internal/kernel/bind.go` | `BlindCells` raises the in-band error |
+| 22 | `--escalate` was parsed but never read: the engine always stopped at the first technique, so a boolean hit hid error-based/UNION (the ones that make dumping fast) | `internal/detect` | the ladder honours `--escalate N` as *extra* techniques after the first hit; `0` keeps the old cheap behaviour (both ends are integration-tested) |
+
 ---
 
 ## 4. Performance measurements
@@ -157,6 +173,16 @@ Everything in this document is reproducible from the repo.
 | Proxies | HTTP only | http · https · socks5 · socks5h, with user/pass auth (RFC 1928/1929) |
 | Regression safety | live target only | 6 recorded fixtures + false-positive controls, no network needed |
 | Test count | 39 | **Rust 44 · Go 48 · 7 end-to-end** |
+
+## 6b. What round 3 added
+
+| Area | Before | Now |
+|---|---|---|
+| DBMS dialects | 5 implemented, everything else silently MySQL-flavoured | **25 complete** (`mysql`, `mariadb`, `postgresql`, `mssql`, `oracle`, `sqlite`, `db2`, `firebird`, `sybase`, `informix`, `h2`, `hsqldb`, `derby`, `cubrid`, `maxdb`, `teradata`, `snowflake`, `clickhouse`, `cockroachdb`, `redshift`, `presto`, `trino`, `vertica`, `monetdb`, `postgres`) + 1 declared partial (`access`), each with its own delay/error/metadata grammar and `line_comment` style. `--dbms` is normalised (`PostgreSQL` → `postgresql`), unknown names are reported, partial ones are flagged |
+| Robustness | hand-written edge cases only | 9 property/fuzz tests (P1–P7): no panics, literals never corrupted, normalisation idempotent, payloads re-lex cleanly, parser never returns empty arity, dialect normalisation is total, alphabet is monotone, deep nesting, giant literal |
+| Interactive console | — | `--shell`: read-only SQL console over the confirmed injection, answered through a **boolean oracle** (works on blind targets where stacked queries are unavailable), dialect-aware shortcuts `\dbs \tables \db \user \version` |
+| FFI | hand-written per function | `xk_sql_dialects`, `xk_sql_normalize_dialect`, `xk_sql_shell_expr`, `xk_blind_cells` + Go bindings and `nocgo` stubs |
+| Test count | Rust 44 · Go 48 · 7 e2e | **Rust 63** (34 sql · 9 fuzz · 20 kernel) · **Go 53** · 7 e2e |
 
 ### Deliberately still out of scope
 

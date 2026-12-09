@@ -285,3 +285,115 @@ fn union_alignment_builds_valid_lists() {
     assert_eq!(n, "NULL,NULL,'marker'");
     assert_eq!(payloads::order_by_ladder(3), vec!["ORDER BY 1", "ORDER BY 2", "ORDER BY 3"]);
 }
+
+// ---------------------------------------------------------------- dialects
+
+#[test]
+fn every_declared_dialect_has_delay_and_metadata() {
+    let mut missing = Vec::new();
+    for d in payloads::SUPPORTED_DIALECTS {
+        if *d == "postgres" {
+            continue; // alias
+        }
+        let has_delay = payloads::generate(d, 2, 3).iter().any(|p| p.family == payloads::Family::Time);
+        let has_dbs = !payloads::metadata_query("databases", d, "", "").is_empty();
+        let has_tables = !payloads::metadata_query("tables", d, "x", "").is_empty();
+        let has_cols = !payloads::metadata_query("columns", d, "x", "t").is_empty();
+        let has_version = !payloads::metadata_query("version", d, "", "").is_empty();
+        if !(has_delay && has_dbs && has_tables && has_cols && has_version) {
+            missing.push(format!(
+                "{}: delay={} dbs={} tables={} cols={} version={}",
+                d, has_delay, has_dbs, has_tables, has_cols, has_version
+            ));
+        }
+    }
+    assert!(missing.is_empty(), "incomplete dialects:\n{}", missing.join("\n"));
+    assert!(payloads::SUPPORTED_DIALECTS.len() >= 20, "expected a broad dialect set");
+
+    // Partial dialects must still be probeable (delay payloads), and must be
+    // *declared* partial rather than silently pretending to support everything.
+    for d in payloads::PARTIAL_DIALECTS {
+        assert!(
+            payloads::generate(d, 2, 3).iter().any(|p| p.family == payloads::Family::Time),
+            "partial dialect {} has no delay payload",
+            d
+        );
+        assert!(payloads::dialect_supported(d), "{} should be probed", d);
+        assert!(!payloads::dialect_complete(d), "{} is not fully enumerable", d);
+        assert!(
+            payloads::metadata_query("tables", d, "x", "").is_empty(),
+            "{} must not claim table enumeration",
+            d
+        );
+    }
+}
+
+#[test]
+fn dialect_normalisation_is_forgiving() {
+    let cases = [
+        ("MySQL", "mysql"),
+        ("mariadb", "mariadb"),
+        ("Postgres", "postgresql"),
+        ("PostgreSQL", "postgresql"),
+        ("Microsoft SQL Server", "mssql"),
+        ("SQLServer", "mssql"),
+        ("Oracle DB", "oracle"),
+        ("SQLite3", "sqlite"),
+        ("IBM DB2", "db2"),
+        ("CockroachDB", "cockroachdb"),
+    ];
+    for (input, want) in cases {
+        assert_eq!(payloads::normalize_dialect(input), want, "input={}", input);
+    }
+    assert!(!payloads::dialect_supported("some-unknown-db"));
+    assert!(payloads::dialect_supported("Microsoft SQL Server"));
+}
+
+#[test]
+fn delay_payloads_do_not_leak_across_dialects() {
+    // Each dialect must use its own delay primitive; a MySQL SLEEP() inside a
+    // DB2 payload would be a silent no-op and cause a false negative.
+    let forbidden = [
+        ("db2", "SLEEP("),
+        ("firebird", "SLEEP("),
+        ("oracle", "SLEEP("),
+        ("mssql", "SLEEP("),
+        ("informix", "SLEEP("),
+        ("derby", "SLEEP("),
+    ];
+    for (d, bad) in forbidden {
+        for p in payloads::generate(d, 1, 3) {
+            assert!(
+                !p.sql.to_ascii_uppercase().contains(&bad.to_ascii_uppercase()),
+                "{} payload contains {}: {}",
+                d,
+                bad,
+                p.sql
+            );
+        }
+    }
+}
+
+#[test]
+fn unsupported_dialect_is_flagged_not_silent() {
+    assert!(!payloads::dialect_supported("acme-db"));
+    // and still produces *something* (MySQL fallback) rather than emptiness
+    assert!(!payloads::generate("acme-db", 1, 3).is_empty());
+}
+
+#[test]
+fn shell_expr_wraps_query_per_dialect() {
+    let e = payloads::shell_expr("mysql", "SELECT 'abc'");
+    assert_eq!(e, "(SELECT 'abc')");
+    // unknown dialects fall back to a plain wrap instead of failing
+    assert_eq!(payloads::shell_expr("nope", "SELECT 1"), "(SELECT 1)");
+    // an apostrophe inside the query must survive verbatim
+    let q = "SELECT 'it''s'";
+    assert_eq!(payloads::shell_expr("postgresql", q), format!("({})", q));
+}
+
+#[test]
+fn quote_literal_escapes_single_quotes() {
+    assert_eq!(payloads::quote_literal("it's"), "'it''s'");
+    assert_eq!(payloads::quote_literal("abc"), "'abc'");
+}

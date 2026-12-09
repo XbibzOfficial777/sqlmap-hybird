@@ -120,6 +120,44 @@ func TestIntegrationTimeBlind(t *testing.T) {
 	requireFinding(t, rep, "time-based blind")
 }
 
+// `--escalate N` must keep testing after the first hit: a finding is not a
+// reason to skip the techniques that give faster extraction later.
+func TestIntegrationEscalateFindsSeveralTechniques(t *testing.T) {
+	if testing.Short() {
+		t.Skip("escalation runs the whole technique ladder")
+	}
+	base := startTarget(t)
+	rep := runScan(t, base+"/product?id=1", func(o *cli.Options) {
+		o.Technique = "BEUST"
+		o.Level = 3
+		o.Risk = 3
+		o.Escalate = 5
+	})
+	seen := map[string]bool{}
+	for _, f := range rep.Findings {
+		seen[f.Technique] = true
+	}
+	for _, want := range []string{"boolean-based blind", "error-based", "UNION query", "stacked queries"} {
+		if !seen[want] {
+			t.Errorf("--escalate did not reach %q; got %v", want, seen)
+		}
+	}
+}
+
+// The default (--escalate 0) stops at the first technique: cheap and quiet.
+func TestIntegrationDefaultStopsAtFirstTechnique(t *testing.T) {
+	base := startTarget(t)
+	rep := runScan(t, base+"/product?id=1", func(o *cli.Options) {
+		o.Technique = "BEUST"
+		o.Level = 3
+		o.Risk = 3
+		o.Escalate = 0
+	})
+	if len(rep.Findings) != 1 {
+		t.Fatalf("expected exactly 1 finding with --escalate=0, got %d", len(rep.Findings))
+	}
+}
+
 func TestIntegrationCleanPageNoFalsePositive(t *testing.T) {
 	base := startTarget(t)
 	rep := runScan(t, base+"/clean?id=1", func(o *cli.Options) {

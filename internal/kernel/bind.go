@@ -23,9 +23,8 @@ package kernel
 #cgo windows,arm64 LDFLAGS: -L${SRCDIR}/native/windows/arm64 -lxqlmap_kernel -lws2_32 -luserenv -lbcrypt -lntdll
 #include <stdlib.h>
 #include <stdint.h>
-
 typedef int (*xk_event_cb)(void* ud, const char* event, size_t len);
-
+extern int xqlmapGoEvent(void* ud, char* event, size_t len);
 typedef struct {
 	void* events;
 	void* http;
@@ -49,6 +48,7 @@ char* xk_probe_matrix(const char* json);
 char* xk_probe_verdict(const char* json);
 char* xk_diff(const char* json);
 char* xk_blind_extract(xk_ctx* ctx, const char* json);
+char* xk_blind_cells(xk_ctx* ctx, const char* json);
 char* xk_time_oracle(const char* json);
 char* xk_sql_lex(const char* json);
 char* xk_sql_parse(const char* json);
@@ -57,6 +57,9 @@ char* xk_sql_payloads(const char* json);
 char* xk_sql_fingerprint(const char* json);
 char* xk_sql_union_align(const char* json);
 char* xk_sql_metadata(const char* json);
+char* xk_sql_dialects(void);
+char* xk_sql_normalize_dialect(const char* json);
+char* xk_sql_shell_expr(const char* json);
 */
 import "C"
 
@@ -131,12 +134,17 @@ func xqlmapGoHTTP(ud unsafe.Pointer, req *C.char, n C.size_t, out **C.char, outL
 	return 1 // not wired: HTTP stays in Go by design
 }
 
-// newCtx allocates the C-side context struct holding the handler id.
+// The callbacks must be assigned to the C context explicitly: a NULL function
+// pointer on the C side is an uncatchable jump to address 0, not a Go panic.
+//
+// newCtx allocates the C-side context: the handler id plus both callbacks.
 func newCtx(id uintptr) (*C.xk_ctx, func()) {
 	idp := (*C.uint64_t)(C.calloc(1, C.size_t(unsafe.Sizeof(C.uint64_t(0)))))
 	*idp = C.uint64_t(id)
 	ctx := (*C.xk_ctx)(C.calloc(1, C.size_t(unsafe.Sizeof(C.xk_ctx{}))))
 	ctx.ud = unsafe.Pointer(idp)
+	ctx.events = unsafe.Pointer(C.xqlmapGoEvent)
+	ctx.http = nil
 	return ctx, func() {
 		C.free(unsafe.Pointer(idp))
 		C.free(unsafe.Pointer(ctx))
@@ -251,7 +259,14 @@ func TamperEscalate(payload string, maxStage int, h Handler) (map[string]any, er
 		return nil, err
 	}
 	var v map[string]any
-	return v, json.Unmarshal(b, &v)
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	// the kernel reports failures in-band; never let them look like "no rows"
+	if msg, ok := v["error"].(string); ok && msg != "" {
+		return nil, errors.New(msg)
+	}
+	return v, nil
 }
 
 // TamperImport converts an original sqlmap tamper/*.py source into a rule.
@@ -263,7 +278,14 @@ func TamperImport(name, source string) (map[string]any, error) {
 		return nil, err
 	}
 	var v map[string]any
-	return v, json.Unmarshal(b, &v)
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	// the kernel reports failures in-band; never let them look like "no rows"
+	if msg, ok := v["error"].(string); ok && msg != "" {
+		return nil, errors.New(msg)
+	}
+	return v, nil
 }
 
 // Response is one HTTP response handed to the WAF engine.
@@ -342,7 +364,14 @@ func ProbeMatrix(param, value string) (map[string]any, error) {
 		return nil, err
 	}
 	var v map[string]any
-	return v, json.Unmarshal(b, &v)
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	// the kernel reports failures in-band; never let them look like "no rows"
+	if msg, ok := v["error"].(string); ok && msg != "" {
+		return nil, errors.New(msg)
+	}
+	return v, nil
 }
 
 // ProbeVerdict scores boundary results into injectability verdicts.
@@ -354,7 +383,14 @@ func ProbeVerdict(results []map[string]any, tolerance int) (map[string]any, erro
 		return nil, err
 	}
 	var v map[string]any
-	return v, json.Unmarshal(b, &v)
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	// the kernel reports failures in-band; never let them look like "no rows"
+	if msg, ok := v["error"].(string); ok && msg != "" {
+		return nil, errors.New(msg)
+	}
+	return v, nil
 }
 
 // Diff compares two response bodies.
@@ -376,7 +412,14 @@ func TimeOracle(baseline, delayed []float64, expectedMs float64) (map[string]any
 		return nil, err
 	}
 	var v map[string]any
-	return v, json.Unmarshal(b, &v)
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	// the kernel reports failures in-band; never let them look like "no rows"
+	if msg, ok := v["error"].(string); ok && msg != "" {
+		return nil, errors.New(msg)
+	}
+	return v, nil
 }
 
 // BlindExtract runs the native bisection extraction loop.
@@ -392,7 +435,14 @@ func BlindExtract(template string, index, maxLen int, alphabet string, h Handler
 		return nil, err
 	}
 	var v map[string]any
-	return v, json.Unmarshal(b, &v)
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	// the kernel reports failures in-band; never let them look like "no rows"
+	if msg, ok := v["error"].(string); ok && msg != "" {
+		return nil, errors.New(msg)
+	}
+	return v, nil
 }
 
 // CustomRule is a tamper rule registered at runtime.
@@ -646,4 +696,92 @@ func MetadataQuery(kind, dbms, scope, table string) (string, error) {
 		return "", errors.New(v.Error)
 	}
 	return v.Query, nil
+}
+
+// Dialect describes one supported DBMS family.
+type Dialect struct {
+	Name           string `json:"name"`
+	Comment        string `json:"comment"`
+	HasDelay       bool   `json:"has_delay"`
+	VersionQuery   bool   `json:"version_query"`
+	DatabasesQuery bool   `json:"databases_query"`
+	TablesQuery    bool   `json:"tables_query"`
+	ColumnsQuery   bool   `json:"columns_query"`
+}
+
+// Dialects lists every dialect with first-class support.
+func Dialects() ([]Dialect, error) {
+	p := C.xk_sql_dialects()
+	if p == nil {
+		return nil, errors.New("kernel returned nil")
+	}
+	defer C.xk_free(p)
+	var v struct {
+		Dialects []Dialect `json:"dialects"`
+	}
+	err := json.Unmarshal([]byte(C.GoString(p)), &v)
+	return v.Dialects, err
+}
+
+// NormalizeDialect maps user input onto the canonical dialect key.
+func NormalizeDialect(dbms string) (dialect string, supported bool, comment string, err error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_sql_normalize_dialect(in) }, map[string]any{"dbms": dbms})
+	if err != nil {
+		return "", false, "", err
+	}
+	var v struct {
+		Dialect   string `json:"dialect"`
+		Supported bool   `json:"supported"`
+		Comment   string `json:"comment"`
+		Error     string `json:"error"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return "", false, "", err
+	}
+	if v.Error != "" {
+		return "", false, "", errors.New(v.Error)
+	}
+	return v.Dialect, v.Supported, v.Comment, nil
+}
+
+// BlindCells extracts a multi-row, newline-joined result through an oracle.
+func BlindCells(template string, maxLen int, alphabet string, h Handler) (map[string]any, error) {
+	id := register(h)
+	defer unregister(id)
+	ctx, free := newCtx(id)
+	defer free()
+	b, err := run(func(in *C.char) *C.char { return C.xk_blind_cells(ctx, in) }, map[string]any{
+		"template": template, "max_len": maxLen, "alphabet": alphabet,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var v map[string]any
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	// the kernel reports failures in-band; never let them look like "no rows"
+	if msg, ok := v["error"].(string); ok && msg != "" {
+		return nil, errors.New(msg)
+	}
+	return v, nil
+}
+
+// ShellExpr wraps a query into an expression the shell can bisect.
+func ShellExpr(query, dbms string) (string, error) {
+	b, err := run(func(in *C.char) *C.char { return C.xk_sql_shell_expr(in) }, map[string]any{"query": query, "dbms": dbms})
+	if err != nil {
+		return "", err
+	}
+	var v struct {
+		Expr  string `json:"expr"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return "", err
+	}
+	if v.Error != "" {
+		return "", errors.New(v.Error)
+	}
+	return v.Expr, nil
 }

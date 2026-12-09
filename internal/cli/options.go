@@ -74,6 +74,7 @@ type Options struct {
 	APIKey   string // --api-key: bearer token required in API mode
 	APITasks int    // --api-tasks: max concurrent tasks
 
+	Shell       bool // --shell: interactive SQL console over a confirmed injection
 	ShowHelp    bool
 	ShowVersion bool
 	SelfTest    bool
@@ -158,6 +159,7 @@ func specs() []spec {
 		{"server", "", "string", nil, "Run the REST API on host:port (e.g. 127.0.0.1:8775)"},
 		{"api-key", "", "string", nil, "Require this bearer token for API calls"},
 		{"api-tasks", "", "int", nil, "Max concurrent API tasks (default 4)"},
+		{"shell", "", "bool", nil, "After a finding, open an interactive SQL console"},
 		{"selftest", "", "bool", nil, "Run engine self-test"},
 		{"doctor", "", "bool", nil, "Check environment and kernel"},
 	}
@@ -284,6 +286,8 @@ func Parse(argv []string) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { o.APIKey = v; return nil }
 		case "api-tasks":
 			sp[i].apply = func(o *Options, v string) error { return setInt(&o.APITasks, v, 1, 64) }
+		case "shell":
+			sp[i].apply = func(o *Options, v string) error { o.Shell = truthy(v); return nil }
 		case "selftest":
 			sp[i].apply = func(o *Options, v string) error { o.SelfTest = truthy(v); return nil }
 		case "doctor":
@@ -434,6 +438,7 @@ V3 ENGINE
   --min-score=N            candidate score floor (default 25)
 
 ENUMERATION
+  --shell                  interactive read-only SQL console on a finding
   --dbs --tables --columns --dump        enumeration goals
   --db=NAME --table=NAME                 scope them
 

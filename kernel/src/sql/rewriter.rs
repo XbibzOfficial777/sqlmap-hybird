@@ -156,10 +156,20 @@ pub fn rewrite(sql: &str, opts: &RewriteOpts) -> RewriteResult {
         }
         if t.kind == Kind::Comment {
             if !opts.strip_comments {
-                // Keep it verbatim — it may be a bypass the caller built.
+                // Keep it verbatim — but flush the separator first. Without
+                // this, `- --1` becomes `---1`, which the *next* pass lexes as
+                // a line comment and silently swallows the rest of the payload.
+                if pending_ws {
+                    pending_ws = false;
+                    let sep = if opts.comment_spaces {
+                        style_comment(&opts.comment_style, kw_idx)
+                    } else {
+                        " ".to_string()
+                    };
+                    out.push_str(&sep);
+                }
                 out.push_str(&t.text);
                 need_sep = false;
-                pending_ws = false;
                 continue;
             }
             cmt_removed += 1;

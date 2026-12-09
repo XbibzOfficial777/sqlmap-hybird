@@ -339,6 +339,9 @@ pub unsafe extern "C" fn xk_tamper_escalate(ctx: *mut Ctx, input: *const c_char)
         return to_ret(json!({"error": "null ctx"}).to_string());
     }
     let c = &*ctx;
+    if !c.is_wired() {
+        return to_ret(json!({"error": "kernel context has no event callback wired"}).to_string());
+    }
     let s = match cstr(input) {
         Some(s) => s,
         None => return to_ret(json!({"error": "null input"}).to_string()),

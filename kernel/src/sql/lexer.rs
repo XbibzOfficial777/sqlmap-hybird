@@ -191,7 +191,9 @@ pub fn lex(sql: &str) -> Vec<Token> {
             continue;
         }
         // operators / punctuation
-        let two = if i + 1 < n { &sql[i..i + 2] } else { "" };
+        // NOTE: never slice by bytes here — `sql[i..i+2]` panics when i lands
+        // inside a multi-byte character (a hostile target can reflect one).
+        let two = sql.get(i..i + 2).unwrap_or("");
         if matches!(two, "<>" | "!=" | "<=" | ">=" | "||" | "::" | "->" | ":=" | "&&") {
             i += 2;
             push(&mut out, Kind::Operator, sql, start, i);
@@ -215,8 +217,10 @@ pub fn lex(sql: &str) -> Vec<Token> {
             push(&mut out, Kind::Param, sql, start, i);
             continue;
         }
-        // anything else: keep it as an operator so nothing is lost
-        i += 1;
+        // anything else (including non-ASCII): consume the whole character so
+        // the next slice always starts on a char boundary.
+        let step = sql[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        i += step;
         push(&mut out, Kind::Operator, sql, start, i);
     }
     out.push(Token { kind: Kind::Eof, text: String::new(), start: n, end: n });

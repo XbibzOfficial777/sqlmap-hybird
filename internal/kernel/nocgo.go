@@ -144,3 +144,22 @@ func SQLPayloads(string, int, int) ([]GeneratedPayload, error)     { return nil,
 func FingerprintDBMS(string) (string, string, bool, error)         { return "", "", false, errNoCgo }
 func UnionAlign(int, int, string) ([]string, string, error)        { return nil, "", errNoCgo }
 func MetadataQuery(string, string, string, string) (string, error) { return "", errNoCgo }
+
+type Dialect struct {
+	Name           string `json:"name"`
+	Comment        string `json:"comment"`
+	HasDelay       bool   `json:"has_delay"`
+	VersionQuery   bool   `json:"version_query"`
+	DatabasesQuery bool   `json:"databases_query"`
+	TablesQuery    bool   `json:"tables_query"`
+	ColumnsQuery   bool   `json:"columns_query"`
+}
+
+func Dialects() ([]Dialect, error) { return nil, errNoCgo }
+func NormalizeDialect(string) (string, bool, string, error) {
+	return "", false, "", errNoCgo
+}
+
+func BlindCells(string, int, string, Handler) (map[string]any, error) { return nil, errNoCgo }
+
+func ShellExpr(string, string) (string, error) { return "", errNoCgo }

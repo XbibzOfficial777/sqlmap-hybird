@@ -26,6 +26,13 @@ pub struct BlindResult {
 }
 
 /// Ordered printable alphabet used when the charset is unknown.
+/// Character set used when the caller does not supply one.
+///
+/// It MUST be sorted by byte value: the extraction loop bisects over the alphabet
+/// and compares the target character's code against `alphabet[mid]`, which is a
+/// binary search only if the alphabet is monotone in ASCII. Building it from
+/// "lowercase, then uppercase, then digits, then punctuation" is not monotone
+/// ('a'=97 sits before 'A'=65) and silently produces wrong extractions.
 fn default_alphabet() -> Vec<u8> {
     let mut a: Vec<u8> = Vec::new();
     for c in b"abcdefghijklmnopqrstuvwxyz" {
@@ -37,9 +44,12 @@ fn default_alphabet() -> Vec<u8> {
     for c in b"0123456789" {
         a.push(*c);
     }
-    for c in b"_-.@:/ $!#%&()*+,;<=>?[]^`{|}~'\"\\" {
+    for c in b" _-.@:/$!#%&()*+,;<=>?[]^`{|}~'\"\\" {
         a.push(*c);
     }
+    a.sort_unstable();
+    a.dedup();
+    debug_assert!(a.windows(2).all(|w| w[0] < w[1]), "alphabet must ascend");
     a
 }
 
@@ -71,6 +81,9 @@ pub unsafe extern "C" fn xk_blind_extract(ctx: *mut Ctx, input: *const c_char) -
         return to_ret(json!({"error": "null ctx"}).to_string());
     }
     let c = &*ctx;
+    if !c.is_wired() {
+        return to_ret(json!({"error": "kernel context has no event callback wired"}).to_string());
+    }
     let s = match crate::tamper::cstr(input) {
         Some(s) => s,
         None => return to_ret(json!({"error": "null input"}).to_string()),
@@ -156,6 +169,103 @@ pub unsafe extern "C" fn xk_blind_extract(ctx: *mut Ctx, input: *const c_char) -
         confidence: if max_len == 0 { 0.0 } else { confidence_hits as f64 / max_len as f64 },
     };
     to_ret(json!({"result": res, "algorithm": "bisection-adaptive"}).to_string())
+}
+
+/// `xk_blind_cells(ctx, json)` — extract a multi-cell result from an oracle.
+///
+/// The template must produce a *boolean* for position `{i}`; rows/columns are
+/// joined with a newline by the SQL (e.g. `GROUP_CONCAT(col SEPARATOR 0x0a)`).
+/// Newline is used because it cannot appear inside a row value, so no in-band
+/// delimiter is required.
+#[no_mangle]
+pub unsafe extern "C" fn xk_blind_cells(ctx: *mut Ctx, input: *const c_char) -> *mut c_char {
+    if ctx.is_null() {
+        return to_ret(json!({"error": "null ctx"}).to_string());
+    }
+    let c = &*ctx;
+    if !c.is_wired() {
+        return to_ret(json!({"error": "kernel context has no event callback wired"}).to_string());
+    }
+    let s = match crate::tamper::cstr(input) {
+        Some(s) => s,
+        None => return to_ret(json!({"error": "null input"}).to_string()),
+    };
+    #[derive(Deserialize)]
+    struct In {
+        template: String,
+        #[serde(default = "sixty")]
+        max_len: usize,
+        #[serde(default)]
+        alphabet: Option<String>,
+    }
+    fn sixty() -> usize {
+        256
+    }
+    let i: In = match serde_json::from_str(&s) {
+        Ok(v) => v,
+        Err(e) => return to_ret(json!({"error": format!("bad json: {}", e)}).to_string()),
+    };
+    let start = std::time::Instant::now();
+    let alphabet = match &i.alphabet {
+        Some(a) if !a.is_empty() => {
+            let mut v = a.as_bytes().to_vec();
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
+        _ => default_alphabet(),
+    };
+    let mut raw = String::new();
+    let mut queries = 0u32;
+    'outer: for pos in 0..i.max_len {
+        let mut budget = 0u32;
+        let ch = bisect(
+            &alphabet,
+            |mid| {
+                let code = alphabet[mid] as u32;
+                let ev = json!({
+                    "type": "oracle",
+                    "kind": "cell",
+                    "stage": pos,
+                    "op": "<=",
+                    "ch": code,
+                    "payload": i
+                        .template
+                        .replace("{i}", &(pos + 1).to_string())
+                        .replace("{op}", "<=")
+                        .replace("{ch}", &code.to_string()),
+                })
+                .to_string();
+                match c.emit_code(&ev) {
+                    1 => Some(true),
+                    0 => Some(false),
+                    _ => None,
+                }
+            },
+            &mut budget,
+        );
+        queries += budget;
+        match ch {
+            Some(0) => break 'outer,
+            Some(b) => raw.push(b as char),
+            None => break 'outer,
+        }
+    }
+    let rows: Vec<String> = raw
+        .split('\n')
+        .map(|r| r.trim_end_matches('\u{0}').to_string())
+        .filter(|r| !r.is_empty())
+        .collect();
+    to_ret(
+        json!({
+            "raw": raw,
+            "rows": rows,
+            "cells": rows.join("\n"),
+            "queries": queries,
+            "elapsed_ms": start.elapsed().as_millis(),
+        })
+        .to_string(),
+    )
 }
 
 /// Statistical timing oracle helper: given sample sets decide whether a

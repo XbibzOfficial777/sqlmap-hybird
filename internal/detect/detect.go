@@ -233,39 +233,30 @@ func (e *Engine) Scan(ctx context.Context, t *target.Target) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if strings.Contains(e.Opts.Technique, "B") && e.Opts.Level >= 1 {
-				e.boolean(ctx, t, p, tol)
+			// `--escalate N` is how many *extra* techniques to try after the
+			// first hit, so N=0 means "stop at the first one" (the cheap,
+			// quiet default). Once the budget is gone, later techniques on this
+			// parameter are skipped entirely: a hit is not a reason to keep
+			// hammering the target.
+			budget := e.Opts.Escalate
+			stage := func(name string, eligible bool, fn func()) {
+				if !eligible || !strings.Contains(e.Opts.Technique, name) {
+					return
+				}
+				if e.found(t, p) && budget <= 0 {
+					return
+				}
+				fn()
+				if e.found(t, p) {
+					budget--
+				}
 			}
-			if e.found(t, p) {
-				return
-			}
-			if strings.Contains(e.Opts.Technique, "E") && e.Opts.Level >= 1 {
-				e.errorBased(ctx, t, p)
-			}
-			if e.found(t, p) {
-				return
-			}
-			if strings.Contains(e.Opts.Technique, "U") && e.Opts.Level >= 2 {
-				e.union(ctx, t, p)
-			}
-			if e.found(t, p) {
-				return
-			}
-			if strings.Contains(e.Opts.Technique, "S") && e.Opts.Risk >= 2 {
-				e.stacked(ctx, t, p)
-			}
-			if e.found(t, p) {
-				return
-			}
-			if strings.Contains(e.Opts.Technique, "Q") && e.Opts.Level >= 2 {
-				e.inline(ctx, t, p)
-			}
-			if e.found(t, p) {
-				return
-			}
-			if strings.Contains(e.Opts.Technique, "T") && (e.Opts.Level >= 2 || e.Opts.Risk >= 2) {
-				e.timed(ctx, t, p)
-			}
+			stage("B", e.Opts.Level >= 1, func() { e.boolean(ctx, t, p, tol) })
+			stage("E", e.Opts.Level >= 1, func() { e.errorBased(ctx, t, p) })
+			stage("U", e.Opts.Level >= 2, func() { e.union(ctx, t, p) })
+			stage("S", e.Opts.Risk >= 2, func() { e.stacked(ctx, t, p) })
+			stage("Q", e.Opts.Level >= 2, func() { e.inline(ctx, t, p) })
+			stage("T", e.Opts.Level >= 2 || e.Opts.Risk >= 2, func() { e.timed(ctx, t, p) })
 		}()
 	}
 	wg.Wait()

@@ -22,24 +22,36 @@ pub type HttpCb = extern "C" fn(
 ) -> i32;
 
 pub struct Ctx {
-    pub events: EventCb,
-    pub http: HttpCb,
+    /// `None` when the host passed a NULL function pointer (C can, Rust cannot).
+    pub events: Option<EventCb>,
+    pub http: Option<HttpCb>,
     pub ud: *mut std::os::raw::c_void,
 }
 
 impl Ctx {
+    /// True when a host callback was actually installed. A context built by a
+    /// caller that forgot to wire the callback must fail loudly, not jump to
+    /// address zero (that crash is not catchable across the FFI boundary).
+    pub fn is_wired(&self) -> bool {
+        self.events.is_some()
+    }
+
     pub fn emit(&self, event: &str) -> bool {
         self.emit_code(event) == 0
     }
     /// Emit and return the raw callback code: 0 = false/continue,
     /// 1 = true/stop, negative = error. Used by the blind-inference oracle.
     pub fn emit_code(&self, event: &str) -> i32 {
-        (self.events)(self.ud, event.as_ptr() as *const c_char, event.len())
+        match self.events {
+            Some(cb) => cb(self.ud, event.as_ptr() as *const c_char, event.len()),
+            None => -2, // "no callback installed"
+        }
     }
     pub fn http_call(&self, req: &str) -> Option<String> {
+        let cb = self.http?;
         let mut out: *mut c_char = std::ptr::null_mut();
         let mut out_len: usize = 0;
-        let rc = (self.http)(
+        let rc = cb(
             self.ud,
             req.as_ptr() as *const c_char,
             req.len(),

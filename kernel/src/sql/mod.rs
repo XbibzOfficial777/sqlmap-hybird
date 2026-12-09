@@ -170,6 +170,82 @@ pub unsafe extern "C" fn xk_sql_fingerprint(input: *const c_char) -> *mut c_char
     }
 }
 
+/// `xk_sql_shell_expr(json)` → the expression the shell should bisect.
+#[no_mangle]
+pub unsafe extern "C" fn xk_sql_shell_expr(input: *const c_char) -> *mut c_char {
+    let s = match cstr_input(input) {
+        Some(s) => s,
+        None => return to_ret(json!({"error": "null input"}).to_string()),
+    };
+    #[derive(Deserialize)]
+    struct In {
+        query: String,
+        #[serde(default = "mysql")]
+        dbms: String,
+    }
+    fn mysql() -> String {
+        "mysql".into()
+    }
+    match serde_json::from_str::<In>(&s) {
+        Ok(i) => to_ret(
+            json!({
+                "expr": payloads::shell_expr(&i.dbms, &i.query),
+                "dialect": payloads::normalize_dialect(&i.dbms),
+            })
+            .to_string(),
+        ),
+        Err(e) => to_ret(json!({"error": format!("bad json: {}", e)}).to_string()),
+    }
+}
+
+/// `xk_sql_dialects()` → supported dialects and their capabilities.
+#[no_mangle]
+pub extern "C" fn xk_sql_dialects() -> *mut c_char {
+    let list: Vec<_> = payloads::SUPPORTED_DIALECTS
+        .iter()
+        .filter(|d| **d != "postgres") // alias, not a primary name
+        .chain(payloads::PARTIAL_DIALECTS.iter())
+        .map(|d| {
+            json!({
+                "name": d,
+                "comment": payloads::line_comment(d),
+                "has_delay": !payloads::generate(d, 1, 1).iter().all(|p| p.family != payloads::Family::Time),
+                "version_query": !payloads::metadata_query("version", d, "", "").is_empty(),
+                "databases_query": !payloads::metadata_query("databases", d, "", "").is_empty(),
+                "tables_query": !payloads::metadata_query("tables", d, "x", "").is_empty(),
+                "columns_query": !payloads::metadata_query("columns", d, "x", "t").is_empty(),
+                "partial": payloads::PARTIAL_DIALECTS.contains(d),
+            })
+        })
+        .collect();
+    to_ret(json!({"dialects": list, "count": list.len()}).to_string())
+}
+
+/// `xk_sql_normalize_dialect(json)` → canonical dialect name + support flag.
+#[no_mangle]
+pub unsafe extern "C" fn xk_sql_normalize_dialect(input: *const c_char) -> *mut c_char {
+    let s = match cstr_input(input) {
+        Some(s) => s,
+        None => return to_ret(json!({"error": "null input"}).to_string()),
+    };
+    #[derive(Deserialize)]
+    struct In {
+        dbms: String,
+    }
+    match serde_json::from_str::<In>(&s) {
+        Ok(i) => to_ret(
+            json!({
+                "dialect": payloads::normalize_dialect(&i.dbms),
+                "supported": payloads::dialect_supported(&i.dbms),
+                "complete": payloads::dialect_complete(&i.dbms),
+                "comment": payloads::line_comment(&i.dbms),
+            })
+            .to_string(),
+        ),
+        Err(e) => to_ret(json!({"error": format!("bad json: {}", e)}).to_string()),
+    }
+}
+
 /// `xk_sql_union_align(json)` → column list / order-by ladder.
 #[no_mangle]
 pub unsafe extern "C" fn xk_sql_union_align(input: *const c_char) -> *mut c_char {

@@ -70,6 +70,43 @@ Invariants that make it trustworthy — each one is a test:
    and would change query semantics. (`sql_test::versioned_helper_is_token_safe`)
 5. **Garbage never panics.** The parser returns `Err` and callers fall back to
    the token path. (`sql_test::parser_rejects_garbage_without_panicking`)
+6. **No byte-slice may land mid-character.** All slicing goes through
+   `str::get`, and non-ASCII advances by `len_utf8()`. A panic here is reachable
+   from reflected target input, i.e. a remote DoS. (`fuzz::p1_no_panics_on_random_input`)
+7. **Normalisation is idempotent.** `rewrite(rewrite(x)) == rewrite(x)`; this is
+   what caught a separator being folded into a comment. (`fuzz::p3_normalisation_is_idempotent`)
+
+### Dialects
+
+`payloads::SUPPORTED_DIALECTS` is the single source of truth: 25 fully
+implemented dialects plus `PARTIAL_DIALECTS = ["access"]`. Each entry must be
+able to produce a `delay_expr`, an `error_expr` and the five metadata queries
+(`version`, `user`, `current_db`, `databases`, `tables`, `columns`); the test
+`sql_test::every_declared_dialect_has_delay_and_metadata` enforces it, and
+`dialect_complete()` is what `--dbms` consults before promising full support.
+
+## The interactive shell
+
+`internal/shell` is an oracle-driven console: it does not need `--stacked` or a
+DBMS that lets you run arbitrary statements.
+
+```
+user query ──► looksLikeSelect (allow-list, read-only)
+           ──► template: <param>' AND ASCII(SUBSTRING((<query>),{i},1)) {op} {ch}
+           ──► kernel xk_blind_cells (bisection, Rust)
+                 └─ oracle callback ──► HTTP ──► compare content against
+                                                  per-query sentinels
+```
+
+Two rules keep it honest:
+
+* **Sentinel per query.** True/false references are re-derived from the template
+  itself, so the oracle only ever compares responses produced by the same code
+  path. Length is *never* the signal (identical lengths for both answers is
+  common); exact content hash first, then a prefix/suffix/agreement score.
+* **Read-only by construction.** Only `SELECT` / `WITH` / `SHOW` are accepted and
+  a deny-list rejects `INTO OUTFILE`, `DROP`, `UPDATE`, `xp_cmdshell`, … The
+  console cannot be used to write to a target.
 
 ## Detection pipeline
 

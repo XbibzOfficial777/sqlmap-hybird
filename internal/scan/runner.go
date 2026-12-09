@@ -20,6 +20,7 @@ import (
 	"github.com/xqlmap/xqlmap/internal/httpx"
 	"github.com/xqlmap/xqlmap/internal/kernel"
 	"github.com/xqlmap/xqlmap/internal/logx"
+	"github.com/xqlmap/xqlmap/internal/shell"
 	"github.com/xqlmap/xqlmap/internal/spider"
 	"github.com/xqlmap/xqlmap/internal/target"
 	"github.com/xqlmap/xqlmap/internal/waf"
@@ -151,6 +152,20 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 				rep.Enumerated = append(rep.Enumerated, *e)
 			} else {
 				r.Log.Warnf("enumeration: %v", err)
+			}
+		}
+	}
+
+	// ---- stage 5: interactive shell against the strongest finding
+	if r.Opts.Shell && len(rep.Findings) > 0 {
+		best := rep.Findings[0]
+		if t, err := target.Parse(best.URL, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, "", ""); err == nil {
+			if sh, err := shell.New(r.Log, r.HTTP, r.Opts, t, best, os.Stdout); err == nil {
+				if err := sh.Run(ctx, os.Stdin); err != nil {
+					r.Log.Warnf("shell: %v", err)
+				}
+			} else {
+				r.Log.Warnf("shell: %v", err)
 			}
 		}
 	}
