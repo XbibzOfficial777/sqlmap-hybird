@@ -147,10 +147,11 @@ void  xk_free(char*);                        /* Rust owns the buffer */
 
 | Layer | How |
 |---|---|
-| Kernel logic | 44 Rust tests — lexer edge cases, parser grammar, rewriter invariants, payload risk gating, fingerprinting |
-| Go packages | 48 tests: unit per package; API lifecycle; SOCKS5 against an in-process RFC 1928 server |
+| Kernel logic | 58 Rust tests — lexer edge cases, parser grammar, rewriter invariants, payload risk gating, fingerprinting, dialect completeness |
+| Property / fuzz | `kernel/tests/fuzz.rs`: 9 deterministic tests (P1–P7) driving random SQL and payloads through lexer → rewriter → parser. Found the UTF-8 panic and the comment-separator bug; both now have regression cases |
+| Go packages | 55 tests: unit per package; API lifecycle; SOCKS5 against an in-process RFC 1928 server; shell against a fake target whose true/false pages are the *same length* |
 | Detection truth | `internal/golden` replays 6 recorded fixtures (positive + false-positive controls) with no network |
-| End-to-end | `internal/testserver`, a deliberately vulnerable host, asserts all six techniques plus a clean-page control |
+| End-to-end | `internal/testserver`, a deliberately vulnerable host, asserts all six techniques, the clean-page control, and both ends of `--escalate` |
 | Performance | `bench/` (Go+FFI) and `kernel/tests/perf.rs` (native) |
 
 ## Where to add things

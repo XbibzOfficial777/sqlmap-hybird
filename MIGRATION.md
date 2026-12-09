@@ -182,7 +182,7 @@ Everything in this document is reproducible from the repo.
 | Robustness | hand-written edge cases only | 9 property/fuzz tests (P1–P7): no panics, literals never corrupted, normalisation idempotent, payloads re-lex cleanly, parser never returns empty arity, dialect normalisation is total, alphabet is monotone, deep nesting, giant literal |
 | Interactive console | — | `--shell`: read-only SQL console over the confirmed injection, answered through a **boolean oracle** (works on blind targets where stacked queries are unavailable), dialect-aware shortcuts `\dbs \tables \db \user \version` |
 | FFI | hand-written per function | `xk_sql_dialects`, `xk_sql_normalize_dialect`, `xk_sql_shell_expr`, `xk_blind_cells` + Go bindings and `nocgo` stubs |
-| Test count | Rust 44 · Go 48 · 7 e2e | **Rust 63** (34 sql · 9 fuzz · 20 kernel) · **Go 53** · 7 e2e |
+| Test count | Rust 44 · Go 48 · 7 e2e | **Rust 58** (34 sql · 9 fuzz · 15 kernel) · **Go 55** · 9 e2e |
 
 ### Deliberately still out of scope
 
