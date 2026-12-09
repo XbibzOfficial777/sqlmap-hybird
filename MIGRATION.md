@@ -156,7 +156,7 @@ Everything in this document is reproducible from the repo.
 | API | — | `--server` REST with task lifecycle, bearer auth, worker pool |
 | Proxies | HTTP only | http · https · socks5 · socks5h, with user/pass auth (RFC 1928/1929) |
 | Regression safety | live target only | 6 recorded fixtures + false-positive controls, no network needed |
-| Test count | 39 | **Rust 44 · Go 40+ · 7 end-to-end** |
+| Test count | 39 | **Rust 44 · Go 48 · 7 end-to-end** |
 
 ### Deliberately still out of scope
 

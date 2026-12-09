@@ -111,7 +111,7 @@ void  xk_free(char*);                        /* Rust owns the buffer */
 | Layer | How |
 |---|---|
 | Kernel logic | 44 Rust tests — lexer edge cases, parser grammar, rewriter invariants, payload risk gating, fingerprinting |
-| Go packages | Unit tests per package; API lifecycle; SOCKS5 against an in-process RFC 1928 server |
+| Go packages | 48 tests: unit per package; API lifecycle; SOCKS5 against an in-process RFC 1928 server |
 | Detection truth | `internal/golden` replays 6 recorded fixtures (positive + false-positive controls) with no network |
 | End-to-end | `internal/testserver`, a deliberately vulnerable host, asserts all six techniques plus a clean-page control |
 | Performance | `bench/` (Go+FFI) and `kernel/tests/perf.rs` (native) |
