@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/xqlmap/xqlmap/internal/httpx"
 	"github.com/xqlmap/xqlmap/internal/kernel"
 	"github.com/xqlmap/xqlmap/internal/logx"
+	"github.com/xqlmap/xqlmap/internal/osx"
 	"github.com/xqlmap/xqlmap/internal/shell"
 	"github.com/xqlmap/xqlmap/internal/spider"
 	"github.com/xqlmap/xqlmap/internal/target"
@@ -44,6 +46,9 @@ type Runner struct {
 	Opts *cli.Options
 	Log  *logx.Logger
 	HTTP *httpx.Client
+
+	// out is where human-facing output goes; nil means os.Stdout.
+	out io.Writer
 }
 
 func New(o *cli.Options, l *logx.Logger) (*Runner, error) {
@@ -156,7 +161,14 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		}
 	}
 
-	// ---- stage 5: interactive shell against the strongest finding
+	// ---- stage 5: command execution (opt-in, gated, always cleaned up)
+	if (r.Opts.OSCmd != "" || r.Opts.OSShell) && len(rep.Findings) > 0 {
+		if err := r.runCommand(ctx, rep.Findings[0]); err != nil {
+			r.Log.Warnf("command execution: %v", err)
+		}
+	}
+
+	// ---- stage 6: interactive shell against the strongest finding
 	if r.Opts.Shell && len(rep.Findings) > 0 {
 		best := rep.Findings[0]
 		if t, err := target.Parse(best.URL, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, "", ""); err == nil {
@@ -184,6 +196,122 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+// runCommand applies the kernel's execution plan, runs the requested command,
+// and undoes every artefact it created — including when a step fails.
+func (r *Runner) runCommand(ctx context.Context, best detect.Finding) error {
+	t, err := target.Parse(best.URL, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, "", "")
+	if err != nil {
+		return err
+	}
+	if r.Opts.DryRunOS {
+		// Preview only: build the plan as if authorised and stop. No request is
+		// sent, so this is safe to run anywhere.
+		dbms := r.Opts.DBMS
+		if dbms == "" {
+			dbms = best.DBMS
+		}
+		if dbms == "" {
+			dbms = "mysql"
+		}
+		plan, render, _, err := kernel.OsPlanFor(dbms, true, r.Opts.OSChannel, r.Opts.OSPath)
+		if err != nil {
+			return err
+		}
+		_ = plan
+		fmt.Fprintf(r.stdout(), "%s\n", render)
+		fmt.Fprintln(r.stdout(), "-- dry run: nothing was sent")
+		return nil
+	}
+	// The acknowledgement gate. Unattended runs need the flag; interactive runs
+	// get one explicit question, defaulting to "no".
+	if !r.Opts.Authorized {
+		if !confirm(r.Log, t.URL(), best.Param) {
+			r.Log.Warnf("command execution declined; nothing was sent")
+			return nil
+		}
+		r.Opts.Authorized = true
+	}
+
+	transport, canWrite := osx.SelectTransport(r.Opts)
+	eng, err := osx.New(r.Log, r.Opts, t, best, r.stdout())
+	if err != nil {
+		return err
+	}
+	eng.Transport = transport
+
+	plan, render, err := eng.Plan()
+	if err != nil {
+		return err
+	}
+	if plan.Unsupported != nil {
+		return errors.New(*plan.Unsupported)
+	}
+	if osx.NeedsWrites(plan) && !canWrite {
+		// Say so up front instead of letting every write step fail: a boolean
+		// oracle can evaluate expressions, not DDL.
+		return errors.New("this plan has to modify the target (UDF/function/config " +
+			"registration) but only a boolean oracle is confirmed; re-run with a " +
+			"stacked-query technique (--technique=S --risk 2) or use --os-channel=web")
+	}
+	fmt.Fprintf(r.stdout(), "%s\n", render)
+	r.Log.Infof("execution transport: %s", transport)
+
+	runner, err := osx.NewRunner(transport, r.Log, r.HTTP, r.Opts, t, best, plan)
+	if err != nil {
+		return err
+	}
+	eng.Run = runner
+
+	applied, applyErr := eng.Apply(ctx, plan)
+	// Cleanup is unconditional: a failed apply can still have created state.
+	defer func() {
+		if errs := eng.Cleanup(ctx, applied); len(errs) > 0 {
+			r.Log.Critf("%d cleanup step(s) failed — review the target manually", len(errs))
+			for _, e := range errs {
+				r.Log.Critf("  %v", e)
+			}
+		}
+	}()
+	if applyErr != nil {
+		return applyErr
+	}
+
+	if r.Opts.OSCmd != "" {
+		out, err := eng.Command(ctx, plan, r.Opts.OSCmd)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(r.stdout(), "%s\n", out)
+		return nil
+	}
+	return eng.Shell(ctx, plan, os.Stdin)
+}
+
+// confirm asks once, on a terminal, and defaults to "no" when unattended.
+func confirm(l *logx.Logger, url, param string) bool {
+	if !stdinIsTerminal() {
+		l.Critf("refusing to run commands without --i-am-authorized in a non-interactive session")
+		return false
+	}
+	fmt.Fprintf(os.Stdout,
+		"\nAbout to attempt command execution on %s (parameter %s).\n"+
+			"This writes a UDF/function/config change to the target database and removes it afterwards.\n"+
+			"Only continue if you own this system or have written permission.\nType 'yes' to continue: ", url, param)
+	var answer string
+	fmt.Fscanln(os.Stdin, &answer)
+	return strings.EqualFold(strings.TrimSpace(answer), "yes")
+}
+
+// SetStdout redirects human-facing output (used by tests and the API worker).
+func (r *Runner) SetStdout(w io.Writer) { r.out = w }
+
+func (r *Runner) stdout() io.Writer {
+	if r.out != nil {
+		return r.out
+	}
+	return os.Stdout
 }
 
 func (r *Runner) writeArtifacts(rep *Report) error {

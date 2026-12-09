@@ -163,3 +163,9 @@ func NormalizeDialect(string) (string, bool, string, error) {
 func BlindCells(string, int, string, Handler) (map[string]any, error) { return nil, errNoCgo }
 
 func ShellExpr(string, string) (string, error) { return "", errNoCgo }
+
+func Capability(string) (*OsCapability, error) { return nil, errNoCgo }
+
+func OsPlanFor(string, bool, string, string) (*OsPlan, string, []string, error) {
+	return nil, "", nil, errNoCgo
+}

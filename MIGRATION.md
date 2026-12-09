@@ -111,7 +111,8 @@ while building the SQL shell on top of the extractor.
 | 19 | Oracle references were derived once from `1=1` / `1=2`, which can take a different code path than the real probes | `internal/shell` | sentinels are re-derived **per query** from the template itself (`ASCII()<=255` true, `<=0` false) |
 | 20 | `xk_ctx.events` was left NULL by the Go binding: `emit_code` jumped to address 0. SIGSEGV across the FFI boundary is not a catchable panic | `internal/kernel/bind.go`, `kernel/src/ffi.rs` | context is wired explicitly; `Ctx.events` is `Option<fn>` and every ctx-taking entry point rejects an unwired context instead of calling NULL |
 | 21 | Kernel errors returned in-band (`{"error": …}`) were swallowed by the Go binding and surfaced as "no rows" | `internal/kernel/bind.go` | `BlindCells` raises the in-band error |
-| 22 | `--escalate` was parsed but never read: the engine always stopped at the first technique, so a boolean hit hid error-based/UNION (the ones that make dumping fast) | `internal/detect` | the ladder honours `--escalate N` as *extra* techniques after the first hit; `0` keeps the old cheap behaviour (both ends are integration-tested) |
+| 22 | Stacked runner wrapped DDL in a value expression: `COALESCE((DROP FUNCTION …))`. Valid on the test double, invalid SQL on a real server — cleanup would have "succeeded" nowhere | `internal/shell` | statements (`CREATE`/`DROP`/`EXEC`…) are sent unwrapped; only value expressions are wrapped for read-back |
+| 23 | `--escalate` was parsed but never read: the engine always stopped at the first technique, so a boolean hit hid error-based/UNION (the ones that make dumping fast) | `internal/detect` | the ladder honours `--escalate N` as *extra* techniques after the first hit; `0` keeps the old cheap behaviour (both ends are integration-tested) |
 
 ---
 
@@ -173,6 +174,26 @@ Everything in this document is reproducible from the repo.
 | Proxies | HTTP only | http · https · socks5 · socks5h, with user/pass auth (RFC 1928/1929) |
 | Regression safety | live target only | 6 recorded fixtures + false-positive controls, no network needed |
 | Test count | 39 | **Rust 44 · Go 48 · 7 end-to-end** |
+
+## 6c. What round 4 added
+
+| Area | Before | Now |
+|---|---|---|
+| Command execution | none (`--os-shell` explicitly out of scope) | `--os-cmd` / `--os-shell` with three gates: opt-in flag, explicit acknowledgement (`--i-am-authorized` or interactive `yes`), and an API that refuses the flags. `--dry-run-os` prints the plan without sending anything |
+| Primitives | — | MySQL `sys_exec`/`sys_eval` UDF · PostgreSQL `COPY … FROM PROGRAM` · MSSQL `xp_cmdshell` · Oracle `DBMS_SCHEDULER` · web-shell channel. Dialects without one are reported, not faked |
+| Reversibility | — | every artefact carries an undo statement; cleanup runs in reverse order on success, failure and cancellation. Verified end to end: after the run the target answers `FUNCTION sys_eval does not exist` |
+| Transports | blind oracle only | `blind` (expression-capable, cannot write), `stacked` (DDL + read-back through page markers). The engine narrows the plan to the transport instead of half-applying it |
+| Execution proof | — | `scripts/os_harness.py`: a local SQLite harness whose `sys_eval()` really runs `/bin/sh` (and emulates `INTO OUTFILE`), driven by a Go test so the claim "it executes" is checked, not asserted |
+| Test count | Rust 58 · Go 55 · 9 e2e | **Rust 68** (34 sql · 15 kernel · 10 os · 9 fuzz) · **Go 71** · 11 e2e |
+
+### Why the gates exist
+
+`--os-shell` changes what the tool can do: reading a database is confidentiality,
+running a command is integrity and availability on the host. A tool that can do
+the second by accident is a liability, so the acknowledgement is deliberately
+awkward — a dedicated flag, a typed `yes`, or nothing happens. The REST API is
+excluded because an HTTP request cannot carry a human decision, and a task queue
+is exactly where an unattended escalation would hide.
 
 ## 6b. What round 3 added
 

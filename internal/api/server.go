@@ -261,6 +261,20 @@ func (s *Server) handleOption(w http.ResponseWriter, r *http.Request, t *Task) {
 			return
 		}
 	}
+	// Command execution must never be enabled over the API: an HTTP request is
+	// not a human acknowledgement, and a task queue is exactly how an
+	// unattended, unauthorised escalation would happen.
+	for k := range body {
+		switch strings.TrimPrefix(strings.ReplaceAll(k, "_", "-"), "--") {
+		case "os-cmd", "os-shell", "i-am-authorized":
+			writeJSON(w, 403, map[string]any{
+				"success": false,
+				"message": "command execution is not available through the API by design; " +
+					"run it locally with --os-cmd/--os-shell after an explicit acknowledgement",
+			})
+			return
+		}
+	}
 	// --server is meaningless for a task
 	argv = append(argv, "--batch")
 	opts, err := cli.Parse(argv)

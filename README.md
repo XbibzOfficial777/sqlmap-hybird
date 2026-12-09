@@ -139,6 +139,46 @@ Shortcuts: `\dbs`, `\tables`, `\db`, `\user`, `\version`, `\help`, `\q`.
 Only `SELECT` / `WITH` / `SHOW` are accepted — the console cannot write to a
 target.
 
+### Command execution (`--os-cmd` / `--os-shell`)
+
+This is the one mode that converts a database read into code execution on the
+host. It is **opt-in, gated, and reversible**:
+
+```bash
+# preview the statements without sending anything (safe anywhere)
+xqlmap -u "http://t/p?id=1" --os-cmd=id --dry-run-os
+
+# run it, after acknowledging that you may
+xqlmap -u "http://t/p?id=1" --technique=S --risk 3 \
+       --os-cmd="uname -a" --i-am-authorized
+
+xqlmap -u "http://t/p?id=1" --technique=S --risk 3 --os-shell --i-am-authorized
+```
+
+Three gates stand between you and a command:
+
+1. `--os-cmd` / `--os-shell` must be given; nothing else in the pipeline can
+   reach the module.
+2. An acknowledgement is required: `--i-am-authorized`, or an interactive
+   `Type 'yes'` prompt. Unattended sessions without the flag send **nothing**.
+3. The REST API refuses the flags outright — an HTTP request is not a person.
+
+Primitives per DBMS (documented ones only; anything else is reported as
+unsupported rather than faked):
+
+| DBMS | Primitive | Undo |
+|---|---|---|
+| MySQL / MariaDB | `sys_exec`/`sys_eval` UDF in `plugin_dir` | `DROP FUNCTION`, plugin unlink |
+| PostgreSQL | `COPY … FROM PROGRAM` (superuser) | `DROP FUNCTION`, `DROP TABLE` |
+| MSSQL | `xp_cmdshell` | `sp_configure 'xp_cmdshell', 0` + reconfigure |
+| Oracle | `DBMS_SCHEDULER` executable job | `DROP_JOB` |
+| SQLite / others | — | reported unsupported, `--os-channel=web` suggested |
+
+Every artefact the engine creates carries an **undo statement**, and cleanup runs
+in reverse order whether the run succeeded, failed, or was cancelled. A boolean
+blind injection can execute (`SELECT sys_eval('id')` is an expression) but cannot
+register a UDF; the engine says so instead of half-applying a plan.
+
 ### Supported DBMS
 
 Fully implemented (**25**), each with its own delay/error/metadata/comment

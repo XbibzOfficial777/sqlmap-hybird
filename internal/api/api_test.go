@@ -174,3 +174,25 @@ func TestUnknownTaskAndAction(t *testing.T) {
 		t.Fatalf("unknown action should 404, got %d", code)
 	}
 }
+
+// Command execution must be refused at the API boundary: an HTTP request cannot
+// carry a human acknowledgement, and a task queue is exactly how an unattended
+// escalation would happen.
+func TestOptionsRejectCommandExecution(t *testing.T) {
+	ts := newTestServer("k")
+	defer ts.Close()
+	code, body := req(t, ts, "POST", "/task/new", "k", nil)
+	if code != 200 {
+		t.Fatalf("task/new: %d", code)
+	}
+	id, _ := body["taskid"].(string)
+	if id == "" {
+		t.Fatalf("no taskid in %v", body)
+	}
+	for _, key := range []string{"os_cmd", "os_shell", "i_am_authorized"} {
+		code, resp := req(t, ts, "POST", "/task/"+id+"/option", "k", map[string]any{key: "id"})
+		if code != 403 {
+			t.Errorf("%s: expected 403, got %d (%v)", key, code, resp)
+		}
+	}
+}

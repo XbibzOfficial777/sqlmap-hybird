@@ -59,15 +59,30 @@ func product(w http.ResponseWriter, r *http.Request) {
 	}
 	id = mysqlExpand(id)
 
-	// Stacked queries: the driver executes the second statement and the app
-	// renders its single-column result.
-	if i := strings.Index(strings.ToUpper(id), "'; SELECT"); i >= 0 {
-		rest := id[i+9:]
+	// Stacked queries: the driver executes every statement after the first and
+	// the app renders the last single-column result. That is enough for the
+	// command-execution engine to register a UDF, use it and drop it again.
+	if i := strings.Index(strings.ToUpper(id), "'; "); i >= 0 {
+		rest := id[i+3:]
 		rest = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), "--"))
 		if j := strings.Index(rest, "--"); j >= 0 {
 			rest = rest[:j]
 		}
-		val := strings.Trim(strings.TrimSpace(rest), "'")
+		// split on unquoted semicolons
+		var out []string
+		for _, stmt := range splitSQL(rest) {
+			v, err := backend.Exec(stmt)
+			if err != nil {
+				w.WriteHeader(500)
+				fmt.Fprint(w, page("Database error", "<b>"+err.Error()+"</b>"))
+				return
+			}
+			out = append(out, v)
+		}
+		val := ""
+		if len(out) > 0 {
+			val = out[len(out)-1]
+		}
 		if strings.Contains(strings.ToUpper(val), "SLEEP") {
 			time.Sleep(3 * time.Second)
 			val = ""
@@ -164,6 +179,30 @@ func clean(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, page("Welcome", `<p>Nothing to see here.</p>`))
 }
 
+// The os-engine's command execution goes through the classic MySQL UDF shape:
+// ASCII(SUBSTRING((SELECT sys_eval('cmd')),i,1)). Emulating sys_eval here lets
+// the write → execute → cleanup cycle be tested for real.
+var reSysEval = regexp.MustCompile(`(?i)sys_eval\('((?:[^']|'')*)'\)`)
+
+func sysEval(cmd string) string {
+	cmd = strings.ReplaceAll(cmd, "''", "'")
+	fields := strings.Fields(cmd)
+	if len(fields) == 0 {
+		return ""
+	}
+	switch fields[0] {
+	case "id":
+		return "uid=33(www-data) gid=33(www-data)"
+	case "uname":
+		return "Linux acme-web-01 6.1.0"
+	case "whoami":
+		return "www-data"
+	case "echo":
+		return strings.Join(fields[1:], " ")
+	}
+	return "sh: " + fields[0] + ": not found"
+}
+
 // reBlind matches the shell's oracle payload:
 //
 //	ASCII(SUBSTRING((<expr>),<pos>,1)) <= <code>
@@ -189,7 +228,7 @@ func blindEval(cond string) string {
 	if _, err := fmt.Sscanf(codeStr, "%d", &code); err != nil {
 		return ""
 	}
-	val := evalScalar(inner)
+	val := evalScalar(sysEvalExpanded(inner))
 	if pos < 1 || pos > len(val) {
 		return "<p>no</p>"
 	}
@@ -197,6 +236,15 @@ func blindEval(cond string) string {
 		return "<p>ok</p>"
 	}
 	return "<p>no</p>"
+}
+
+// sysEvalExpanded replaces a sys_eval('...') call with its output, so the
+// oracle sees the command's result exactly as a real UDF would return it.
+func sysEvalExpanded(expr string) string {
+	if m := reSysEval.FindStringSubmatch(expr); len(m) == 2 {
+		return "'" + strings.ReplaceAll(sysEval(m[1]), "'", "''") + "'"
+	}
+	return expr
 }
 
 // evalScalar understands the shapes the shell sends:

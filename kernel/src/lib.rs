@@ -10,6 +10,7 @@
 
 pub mod blind;
 pub mod ffi;
+pub mod os;
 pub mod param;
 pub mod probe;
 pub mod sql;

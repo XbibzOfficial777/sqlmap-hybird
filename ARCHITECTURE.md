@@ -147,12 +147,44 @@ void  xk_free(char*);                        /* Rust owns the buffer */
 
 | Layer | How |
 |---|---|
-| Kernel logic | 58 Rust tests — lexer edge cases, parser grammar, rewriter invariants, payload risk gating, fingerprinting, dialect completeness |
+| Kernel logic | 68 Rust tests (34 sql · 15 kernel · 10 os · 9 fuzz) — lexer edge cases, parser grammar, rewriter invariants, payload risk gating, fingerprinting, dialect completeness |
 | Property / fuzz | `kernel/tests/fuzz.rs`: 9 deterministic tests (P1–P7) driving random SQL and payloads through lexer → rewriter → parser. Found the UTF-8 panic and the comment-separator bug; both now have regression cases |
-| Go packages | 55 tests: unit per package; API lifecycle; SOCKS5 against an in-process RFC 1928 server; shell against a fake target whose true/false pages are the *same length* |
+| Go packages | 71 tests: unit per package; API lifecycle; SOCKS5 against an in-process RFC 1928 server; shell against a fake target whose true/false pages are the *same length* |
 | Detection truth | `internal/golden` replays 6 recorded fixtures (positive + false-positive controls) with no network |
 | End-to-end | `internal/testserver`, a deliberately vulnerable host, asserts all six techniques, the clean-page control, and both ends of `--escalate` |
 | Performance | `bench/` (Go+FFI) and `kernel/tests/perf.rs` (native) |
+
+## Command execution (`kernel/src/os.rs` + `internal/osx`)
+
+The only subsystem that changes the tool's capability class, so its design is
+mostly about refusal and reversal:
+
+```
+--os-cmd / --os-shell ──► acknowledgement gate (flag or typed "yes"; API: refused)
+                              │
+                              ▼
+                   kernel: os::plan(dbms, authorized)
+                     authorized=false ──► zero steps, reason returned
+                              │
+                              ▼
+                   transport check ──► stacked (DDL ok) | blind (expressions only)
+                              │              └─ plan narrowed, not half-applied
+                              ▼
+                   apply ──► command ──► cleanup (reverse order, always)
+                                            └─ runs on failure and cancellation too
+```
+
+Two rules that the tests enforce rather than document:
+
+* **No authorisation ⇒ no SQL.** `os_test::unauthorized_plan_contains_no_executable_sql`
+  asserts an empty step list for every dialect, not just a warning flag.
+* **No undo ⇒ no create.** `os_test::every_created_artefact_has_an_undo` scans the
+  plan: anything that starts with `CREATE`, writes a file, or changes a config
+  must carry an undo statement.
+
+The proof that the primitive really executes comes from `scripts/os_harness.py`:
+a local SQLite database with a `sys_eval()` that runs `/bin/sh`, driven by
+`internal/osx/harness_test.go`, so "it can run commands" is a checked claim.
 
 ## Where to add things
 

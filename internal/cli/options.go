@@ -74,7 +74,13 @@ type Options struct {
 	APIKey   string // --api-key: bearer token required in API mode
 	APITasks int    // --api-tasks: max concurrent tasks
 
-	Shell       bool // --shell: interactive SQL console over a confirmed injection
+	OSCmd       string // --os-cmd: run one command on the DBMS host
+	OSShell     bool   // --os-shell: interactive command console
+	OSChannel   string // dbms (default) | web
+	OSPath      string // --os-path: filesystem path for the web channel
+	DryRunOS    bool   // print the execution plan without sending anything
+	Authorized  bool   // explicit acknowledgement required by --os-cmd/--os-shell
+	Shell       bool   // --shell: interactive SQL console over a confirmed injection
 	ShowHelp    bool
 	ShowVersion bool
 	SelfTest    bool
@@ -160,6 +166,12 @@ func specs() []spec {
 		{"api-key", "", "string", nil, "Require this bearer token for API calls"},
 		{"api-tasks", "", "int", nil, "Max concurrent API tasks (default 4)"},
 		{"shell", "", "bool", nil, "After a finding, open an interactive SQL console"},
+		{"os-cmd", "CMD", "string", nil, "Run CMD on the DBMS host (requires --i-am-authorized)"},
+		{"os-shell", "", "bool", nil, "Interactive command console on the DBMS host"},
+		{"os-channel", "CH", "string", nil, "Execution channel: dbms (default) or web"},
+		{"os-path", "PATH", "string", nil, "Filesystem path for --os-channel=web"},
+		{"i-am-authorized", "", "bool", nil, "Acknowledge that you may run commands on this host"},
+		{"dry-run-os", "", "bool", nil, "Print the command-execution plan and exit"},
 		{"selftest", "", "bool", nil, "Run engine self-test"},
 		{"doctor", "", "bool", nil, "Check environment and kernel"},
 	}
@@ -286,6 +298,25 @@ func Parse(argv []string) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { o.APIKey = v; return nil }
 		case "api-tasks":
 			sp[i].apply = func(o *Options, v string) error { return setInt(&o.APITasks, v, 1, 64) }
+		case "os-cmd":
+			sp[i].apply = func(o *Options, v string) error { o.OSCmd = v; return nil }
+		case "os-shell":
+			sp[i].apply = func(o *Options, v string) error { o.OSShell = truthy(v); return nil }
+		case "os-channel":
+			sp[i].apply = func(o *Options, v string) error {
+				v = strings.ToLower(strings.TrimSpace(v))
+				if v != "dbms" && v != "web" {
+					return fmt.Errorf("--os-channel must be dbms or web, got %q", v)
+				}
+				o.OSChannel = v
+				return nil
+			}
+		case "os-path":
+			sp[i].apply = func(o *Options, v string) error { o.OSPath = v; return nil }
+		case "dry-run-os":
+			sp[i].apply = func(o *Options, v string) error { o.DryRunOS = truthy(v); return nil }
+		case "i-am-authorized":
+			sp[i].apply = func(o *Options, v string) error { o.Authorized = truthy(v); return nil }
 		case "shell":
 			sp[i].apply = func(o *Options, v string) error { o.Shell = truthy(v); return nil }
 		case "selftest":
@@ -439,6 +470,13 @@ V3 ENGINE
 
 ENUMERATION
   --shell                  interactive read-only SQL console on a finding
+
+COMMAND EXECUTION (opt-in, destructive-capable)
+  --os-cmd=CMD             run CMD on the DBMS host
+  --os-shell               interactive console on the DBMS host
+  --os-channel=dbms|web    execution channel (web writes a shell into a webroot)
+  --os-path=PATH           path used by the web channel
+  --i-am-authorized        acknowledge that you may run commands on this host
   --dbs --tables --columns --dump        enumeration goals
   --db=NAME --table=NAME                 scope them
 

@@ -170,6 +170,80 @@ pub unsafe extern "C" fn xk_sql_fingerprint(input: *const c_char) -> *mut c_char
     }
 }
 
+/// `xk_os_plan(json)` — the command-execution plan for a dialect.
+///
+/// `authorized` must come from an explicit user acknowledgement; without it the
+/// plan carries no SQL at all.
+#[no_mangle]
+pub unsafe extern "C" fn xk_os_plan(input: *const c_char) -> *mut c_char {
+    let s = match cstr_input(input) {
+        Some(s) => s,
+        None => return to_ret(json!({"error": "null input"}).to_string()),
+    };
+    #[derive(Deserialize)]
+    struct In {
+        #[serde(default = "mysql")]
+        dbms: String,
+        #[serde(default)]
+        authorized: bool,
+        #[serde(default)]
+        channel: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+    }
+    fn mysql() -> String {
+        "mysql".into()
+    }
+    let i: In = match serde_json::from_str(&s) {
+        Ok(v) => v,
+        Err(e) => return to_ret(json!({"error": format!("bad json: {}", e)}).to_string()),
+    };
+    let plan = match i.channel.as_deref() {
+        Some("web") => crate::os::web_plan(
+            &i.dbms,
+            i.authorized,
+            i.path.as_deref().unwrap_or("/var/www/html/x.jsp"),
+        ),
+        _ => crate::os::plan(&i.dbms, i.authorized),
+    };
+    to_ret(
+        json!({
+            "plan": plan,
+            "render": plan.render(),
+            "cleanup": plan.cleanup(),
+        })
+        .to_string(),
+    )
+}
+
+/// `xk_os_capability(json)` — what a dialect can do, without building a plan.
+#[no_mangle]
+pub unsafe extern "C" fn xk_os_capability(input: *const c_char) -> *mut c_char {
+    let s = match cstr_input(input) {
+        Some(s) => s,
+        None => return to_ret(json!({"error": "null input"}).to_string()),
+    };
+    #[derive(Deserialize)]
+    struct In {
+        dbms: String,
+    }
+    match serde_json::from_str::<In>(&s) {
+        Ok(i) => {
+            let (channel, why) = crate::os::capability(&i.dbms);
+            to_ret(
+                json!({
+                    "dbms": crate::sql::payloads::normalize_dialect(&i.dbms),
+                    "channel": channel,
+                    "supported": why.is_none(),
+                    "reason": why,
+                })
+                .to_string(),
+            )
+        }
+        Err(e) => to_ret(json!({"error": format!("bad json: {}", e)}).to_string()),
+    }
+}
+
 /// `xk_sql_shell_expr(json)` → the expression the shell should bisect.
 #[no_mangle]
 pub unsafe extern "C" fn xk_sql_shell_expr(input: *const c_char) -> *mut c_char {

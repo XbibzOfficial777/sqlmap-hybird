@@ -38,6 +38,11 @@ type Shell struct {
 	Point  target.Point
 	DBMS   string
 
+	// WriteMode is set by the command-execution engine only: it allows the
+	// statements an execution plan needs (CREATE FUNCTION, DROP, config
+	// changes) while the default console stays strictly read-only.
+	WriteMode bool
+
 	// Reference responses for the boolean oracle.
 	//
 	// Length alone is not enough: a target that always renders the same template
@@ -151,8 +156,10 @@ func (s *Shell) Query(ctx context.Context, query string) (string, error) {
 	if query == "" {
 		return "", errors.New("empty query")
 	}
-	if !looksLikeSelect(query) {
-		return "", errors.New("only read-only SELECT statements are allowed in the shell (this tool does not write to targets)")
+	if !s.WriteMode {
+		if err := checkReadOnly(query); err != nil {
+			return "", err
+		}
 	}
 	tpl, err := s.templateFor(query)
 	if err != nil {
@@ -183,6 +190,90 @@ func (s *Shell) Query(ctx context.Context, query string) (string, error) {
 		s.Log.Debugf("shell: %d oracle questions", int(q))
 	}
 	return raw, nil
+}
+
+// checkReadOnly is the gate for the default console: only reads.
+func checkReadOnly(q string) error {
+	if !looksLikeSelect(q) {
+		return errors.New("only read-only SELECT statements are allowed in the shell " +
+			"(command execution is a separate, acknowledged mode: --os-cmd/--os-shell)")
+	}
+	return nil
+}
+
+// StackTrace sends `stmt` as a stitched second statement.
+//
+// Two shapes, because SQL has two:
+//
+//   - an expression (SELECT …) is wrapped between the plan's markers so its
+//     result can be read back out of the page;
+//   - a statement (DDL/DML: CREATE/DROP/ALTER…) is sent as-is. Wrapping DDL in
+//     COALESCE((…)) — as an earlier version did — is not valid SQL anywhere
+//     except on a test double, and would fail on a real server.
+//
+// Unlike Query this is not limited to reads: the command-execution engine is the
+// only caller, and only after the acknowledgement gate.
+func (s *Shell) StackTrace(ctx context.Context, stmt string, plan *kernel.OsPlan) (string, error) {
+	cm := commentFor(s.DBMS)
+	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(stmt), ";"))
+	pre, suf := "xq<", ">xq"
+	if plan != nil && plan.Readback != nil {
+		pre, suf = plan.Readback.Prefix, plan.Readback.Suffix
+	}
+
+	var payload string
+	if isExpression(inner) {
+		payload = fmt.Sprintf("%s'; SELECT '%s'||COALESCE((%s),'')||'%s'%s", s.Point.Value, pre, inner, suf, cm)
+	} else {
+		payload = fmt.Sprintf("%s'; %s%s", s.Point.Value, inner, cm)
+	}
+	r := s.fire(ctx, payload)
+	if r.Err != nil {
+		return "", r.Err
+	}
+	if r.Status >= 500 {
+		return "", fmt.Errorf("target rejected the statement (HTTP %d): %s", r.Status, clip(bodyText(r), 160))
+	}
+	out := between(string(r.Body), pre, suf)
+	if out == "" && isExpression(inner) {
+		return "", fmt.Errorf("no result marker in the response (statement may not have executed): %s",
+			clip(bodyText(r), 160))
+	}
+	return out, nil
+}
+
+// isExpression reports whether a statement yields a value that can be wrapped in
+// a COALESCE() and read back.
+func isExpression(stmt string) bool {
+	up := strings.ToUpper(strings.TrimSpace(stmt))
+	if strings.HasPrefix(up, "SELECT ") || strings.HasPrefix(up, "(") {
+		return true
+	}
+	for _, ddl := range []string{"CREATE ", "DROP ", "ALTER ", "INSERT ", "UPDATE ", "DELETE ", "TRUNCATE ", "EXEC ", "CALL ", "BEGIN ", "DECLARE ", "SET "} {
+		if strings.HasPrefix(up, ddl) {
+			return false
+		}
+	}
+	return true
+}
+
+func bodyText(r *httpx.Response) string {
+	b := string(r.Body)
+	return strings.ReplaceAll(b, "\n", " ")
+}
+
+// between returns the text between two markers, or "" when they are absent.
+func between(s, pre, suf string) string {
+	i := strings.Index(s, pre)
+	if i < 0 {
+		return ""
+	}
+	i += len(pre)
+	j := strings.Index(s[i:], suf)
+	if j < 0 {
+		return ""
+	}
+	return s[i : i+j]
 }
 
 // looksLikeSelect is a deliberately strict allow-list: the shell cannot be used
@@ -360,4 +451,31 @@ func abs(n int) int {
 		return -n
 	}
 	return n
+}
+
+// RunLines is a minimal line REPL shared by the console-style front ends: it
+// prints `prompt`, reads until EOF, and stops on exit/quit/\q.
+func RunLines(in io.Reader, out io.Writer, prompt, hint string, handle func(line string) bool) error {
+	rd := bufio.NewReader(in)
+	if hint != "" {
+		fmt.Fprintln(out, hint)
+	}
+	for {
+		fmt.Fprint(out, prompt)
+		line, err := rd.ReadString('\n')
+		if err != nil && line == "" {
+			fmt.Fprintln(out)
+			return nil
+		}
+		line = strings.TrimSpace(line)
+		switch strings.ToLower(line) {
+		case "":
+			continue
+		case "exit", "quit", "\\q":
+			return nil
+		}
+		if !handle(line) {
+			return nil
+		}
+	}
 }
