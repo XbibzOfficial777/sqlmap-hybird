@@ -4,7 +4,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-VERSION="${XQLMAP_VERSION:-3.1.0}"
+VERSION="${XQLMAP_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo 3.1.0)}"
+BUILD_INFO="${BUILD_INFO:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}"
+LDFLAGS="-s -w -X github.com/xqlmap/xqlmap/internal/cli.Version=$VERSION -X github.com/xqlmap/xqlmap/internal/cli.BuildInfo=$BUILD_INFO"
 OUT="$ROOT/dist"
 mkdir -p "$OUT"
 
@@ -29,7 +31,7 @@ for t in "${targets[@]}"; do
   bin="xqlmap"
   [[ "$goos" == "windows" ]] && bin="xqlmap.exe"
   if ! CGO_ENABLED=1 GOOS="$goos" GOARCH="$goarch" CC="$cc" \
-      go build -trimpath -ldflags "-s -w" -o "$OUT/$name/$bin" ./cmd/xqlmap; then
+      go build -trimpath -ldflags "$LDFLAGS" -o "$OUT/$name/$bin" ./cmd/xqlmap; then
     printf 'fail %s/%s\n' "$goos" "$goarch" >&2
     fail=1
     continue

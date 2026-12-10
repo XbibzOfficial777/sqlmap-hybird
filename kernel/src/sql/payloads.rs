@@ -44,10 +44,31 @@ fn comment_for(dbms: &str) -> &'static str {
 /// Dialects with full end-to-end support. Anything else falls back to MySQL
 /// syntax and is flagged by `dialect_supported`, never silently mis-handled.
 pub const SUPPORTED_DIALECTS: &[&str] = &[
-    "mysql", "mariadb", "postgresql", "postgres", "mssql", "oracle", "sqlite",
-    "db2", "firebird", "sybase", "informix", "h2", "hsqldb", "derby", "cubrid",
-    "maxdb", "teradata", "snowflake", "clickhouse", "cockroachdb",
-    "redshift", "presto", "trino", "vertica", "monetdb",
+    "mysql",
+    "mariadb",
+    "postgresql",
+    "postgres",
+    "mssql",
+    "oracle",
+    "sqlite",
+    "db2",
+    "firebird",
+    "sybase",
+    "informix",
+    "h2",
+    "hsqldb",
+    "derby",
+    "cubrid",
+    "maxdb",
+    "teradata",
+    "snowflake",
+    "clickhouse",
+    "cockroachdb",
+    "redshift",
+    "presto",
+    "trino",
+    "vertica",
+    "monetdb",
 ];
 
 /// Dialects we can probe (delay/error payloads) but cannot fully enumerate:
@@ -105,7 +126,7 @@ pub fn dialect_complete(dbms: &str) -> bool {
 pub fn line_comment(dbms: &str) -> &'static str {
     match normalize_dialect(dbms).as_str() {
         "mysql" | "mariadb" | "mssql" | "sybase" => "-- ",
-        "access" => "--",   // Access has no line comment: the parser tolerates it
+        "access" => "--", // Access has no line comment: the parser tolerates it
         "h2" | "hsqldb" | "derby" | "cubrid" | "snowflake" | "clickhouse" | "cockroachdb" => "--",
         _ => "--",
     }
@@ -386,7 +407,8 @@ pub fn generate(dbms: &str, risk: u8, delay_secs: u32) -> Vec<Payload> {
     let mut out = Vec::new();
 
     // --- boolean: {v}' AND 1=1 <comment>  and  {v}' AND 1 LIKE 1 <comment>
-    let bool_shapes: [(&str, &str, u8); 3] = [(" AND ", "=", 1), (" AND ", "LIKE", 1), (" OR ", "=", 2)];
+    let bool_shapes: [(&str, &str, u8); 3] =
+        [(" AND ", "=", 1), (" AND ", "LIKE", 1), (" OR ", "=", 2)];
     for (op, cmp, risk) in bool_shapes {
         out.push(Payload {
             family: Family::Boolean,

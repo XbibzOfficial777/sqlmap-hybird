@@ -84,7 +84,13 @@ fn recase(word: &str, mode: &str, idx: usize) -> String {
         "random" => word
             .chars()
             .enumerate()
-            .map(|(i, c)| if (i + word.len() * idx) % 2 == 0 { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() })
+            .map(|(i, c)| {
+                if (i + word.len() * idx) % 2 == 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            })
             .collect(),
         "alternate" => {
             if idx % 2 == 0 {
@@ -127,7 +133,11 @@ fn split_literal(text: &str) -> Option<String> {
     let mid = chars.len() / 2;
     let left: String = chars[..mid].iter().collect();
     let right: String = chars[mid..].iter().collect();
-    Some(format!("CONCAT('{}','{}')", left.replace('\'', "''"), right.replace('\'', "''")))
+    Some(format!(
+        "CONCAT('{}','{}')",
+        left.replace('\'', "''"),
+        right.replace('\'', "''")
+    ))
 }
 
 /// Rewrite SQL according to `opts`. Never panics; unsupported input is returned
@@ -192,7 +202,11 @@ pub fn rewrite(sql: &str, opts: &RewriteOpts) -> RewriteResult {
             Kind::Keyword => {
                 let w = recase(&t.text, &opts.keyword_case, kw_idx);
                 if opts.versioned_comments {
-                    let v = if opts.version_number.is_empty() { "50000" } else { &opts.version_number };
+                    let v = if opts.version_number.is_empty() {
+                        "50000"
+                    } else {
+                        &opts.version_number
+                    };
                     out.push_str(&format!("/*!{}{}*/", v, w));
                 } else {
                     out.push_str(&w);
@@ -233,7 +247,11 @@ pub fn rewrite(sql: &str, opts: &RewriteOpts) -> RewriteResult {
 pub fn versioned(sql: &str, version: &str) -> String {
     rewrite(
         sql,
-        &RewriteOpts { versioned_comments: true, version_number: version.to_string(), ..Default::default() },
+        &RewriteOpts {
+            versioned_comments: true,
+            version_number: version.to_string(),
+            ..Default::default()
+        },
     )
     .sql
 }

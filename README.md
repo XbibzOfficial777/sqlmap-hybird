@@ -1,6 +1,12 @@
 # xqlmap
 
-**SQL injection engine rewritten in Rust + Go.** A migration of
+**SQL injection engine rewritten in Rust + Go.** Production-ready: exit codes
+that mean something, signals that finish cleanup, a `-race`-clean test suite, and
+a release pipeline that is verified against what the installer actually downloads.
+See [`OPERATIONS.md`](OPERATIONS.md) for deployment, exit codes and the
+destructive-capability checklist.
+
+A migration of
 [`sqlmap-xbibz`](https://github.com/XbibzOfficial777/sqlmap-xbibz) (sqlmap 1.10.6.12 +
 the "REVAMP v3.0" feature layer) into a native, single-binary tool.
 
@@ -68,8 +74,26 @@ git clone https://github.com/xqlmap/xqlmap && cd xqlmap
 make build                     # rust kernel -> go binary -> bin/xqlmap
 make test                      # cargo test + go test
 make integration               # end-to-end against a local vulnerable target
+make lint                      # gofmt + rustfmt + structural invariants (light)
+make lint-full                 # adds clippy (needs >2 GB RAM)
 sudo make install              # or: ./install.sh
 ```
+
+`xqlmap --version` reports the tag it was built from, because the version is
+injected with `-ldflags` by the Makefile, GoReleaser and `install.sh` rather
+than hard-coded in the source.
+
+### What "production" means here
+
+| Concern | How it is handled |
+|---|---|
+| **Exit codes** | `0` no findings, `1` confirmed injection, `2` bad usage, `3` runtime failure — safe to branch on in CI |
+| **Signals** | first Ctrl-C cancels and runs cleanup (the os-engine undoes its changes); two more force-quit |
+| **Concurrency** | whole test suite runs under `-race`; kernel context is per-call, not global |
+| **Degraded build** | `CGO_ENABLED=0` compiles, reports `kernel unlinked`, and `--selftest` fails loudly instead of pretending |
+| **Version drift** | version comes from the git tag at link time; releases are verified against the installer's expectations before upload |
+| **Destructive actions** | never enabled by `--auto`, never reachable over the REST API, always require an explicit acknowledgement |
+| **Reproducibility** | `-trimpath`, static binaries, `go.mod` has zero dependencies |
 
 Requirements: **Go ≥ 1.24**, **Rust ≥ 1.85**, a C compiler (cgo), `make`.
 Windows users: build inside WSL or use the release `.exe` (MSYS2 toolchain).

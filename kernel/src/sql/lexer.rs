@@ -50,14 +50,82 @@ impl Token {
 /// Reserved words we treat structurally. Not exhaustive — anything unknown is
 /// an Ident, which is the safe default for a rewriter.
 pub const KEYWORDS: &[&str] = &[
-    "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "UNION", "ALL", "DISTINCT", "INSERT", "INTO",
-    "VALUES", "UPDATE", "SET", "DELETE", "DROP", "CREATE", "ALTER", "TABLE", "DATABASE", "ORDER",
-    "BY", "GROUP", "HAVING", "LIMIT", "OFFSET", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "ON",
-    "AS", "NULL", "IS", "IN", "LIKE", "BETWEEN", "EXISTS", "CASE", "WHEN", "THEN", "ELSE", "END",
-    "ASC", "DESC", "EXEC", "EXECUTE", "DECLARE", "WAITFOR", "DELAY", "SLEEP", "IF", "PRAGMA",
-    "CAST", "CONVERT", "CONCAT", "SUBSTRING", "SUBSTR", "ASCII", "CHAR", "COUNT", "VERSION",
-    "XP_CMDSHELL", "TRUE", "FALSE", "WITH", "RECURSIVE", "INFORMATION_SCHEMA", "PROCEDURE",
-    "INTO", "OUTFILE", "DUMPFILE", "LOAD_FILE", "BENCHMARK", "PG_SLEEP",
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "AND",
+    "OR",
+    "NOT",
+    "UNION",
+    "ALL",
+    "DISTINCT",
+    "INSERT",
+    "INTO",
+    "VALUES",
+    "UPDATE",
+    "SET",
+    "DELETE",
+    "DROP",
+    "CREATE",
+    "ALTER",
+    "TABLE",
+    "DATABASE",
+    "ORDER",
+    "BY",
+    "GROUP",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "JOIN",
+    "LEFT",
+    "RIGHT",
+    "INNER",
+    "OUTER",
+    "ON",
+    "AS",
+    "NULL",
+    "IS",
+    "IN",
+    "LIKE",
+    "BETWEEN",
+    "EXISTS",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "ASC",
+    "DESC",
+    "EXEC",
+    "EXECUTE",
+    "DECLARE",
+    "WAITFOR",
+    "DELAY",
+    "SLEEP",
+    "IF",
+    "PRAGMA",
+    "CAST",
+    "CONVERT",
+    "CONCAT",
+    "SUBSTRING",
+    "SUBSTR",
+    "ASCII",
+    "CHAR",
+    "COUNT",
+    "VERSION",
+    "XP_CMDSHELL",
+    "TRUE",
+    "FALSE",
+    "WITH",
+    "RECURSIVE",
+    "INFORMATION_SCHEMA",
+    "PROCEDURE",
+    "INTO",
+    "OUTFILE",
+    "DUMPFILE",
+    "LOAD_FILE",
+    "BENCHMARK",
+    "PG_SLEEP",
 ];
 
 pub fn lex(sql: &str) -> Vec<Token> {
@@ -106,7 +174,14 @@ pub fn lex(sql: &str) -> Vec<Token> {
             }
         }
         // prefixed literals: N'..' E'..' X'..' B'..'
-        if (c == 'N' || c == 'E' || c == 'n' || c == 'e' || c == 'X' || c == 'x' || c == 'B' || c == 'b')
+        if (c == 'N'
+            || c == 'E'
+            || c == 'n'
+            || c == 'e'
+            || c == 'X'
+            || c == 'x'
+            || c == 'B'
+            || c == 'b')
             && i + 1 < n
             && b[i + 1] == b'\''
         {
@@ -121,7 +196,11 @@ pub fn lex(sql: &str) -> Vec<Token> {
         if c == '\'' || c == '"' || c == '`' {
             let (_, next) = lex_quoted(b, i, b[i]);
             i = next;
-            let kind = if c == '\'' { Kind::Str } else { Kind::QuotedIdent };
+            let kind = if c == '\'' {
+                Kind::Str
+            } else {
+                Kind::QuotedIdent
+            };
             push(&mut out, kind, sql, start, i);
             continue;
         }
@@ -161,7 +240,8 @@ pub fn lex(sql: &str) -> Vec<Token> {
                     i += 1;
                 }
             }
-            if i + 1 < n && (b[i] == b'x' || b[i] == b'X') && (b[i + 1] as char).is_ascii_hexdigit() {
+            if i + 1 < n && (b[i] == b'x' || b[i] == b'X') && (b[i + 1] as char).is_ascii_hexdigit()
+            {
                 i += 1;
                 while i < n && (b[i] as char).is_ascii_hexdigit() {
                     i += 1;
@@ -194,12 +274,18 @@ pub fn lex(sql: &str) -> Vec<Token> {
         // NOTE: never slice by bytes here — `sql[i..i+2]` panics when i lands
         // inside a multi-byte character (a hostile target can reflect one).
         let two = sql.get(i..i + 2).unwrap_or("");
-        if matches!(two, "<>" | "!=" | "<=" | ">=" | "||" | "::" | "->" | ":=" | "&&") {
+        if matches!(
+            two,
+            "<>" | "!=" | "<=" | ">=" | "||" | "::" | "->" | ":=" | "&&"
+        ) {
             i += 2;
             push(&mut out, Kind::Operator, sql, start, i);
             continue;
         }
-        if matches!(c, '=' | '<' | '>' | '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^' | '~' | '!') {
+        if matches!(
+            c,
+            '=' | '<' | '>' | '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^' | '~' | '!'
+        ) {
             i += 1;
             push(&mut out, Kind::Operator, sql, start, i);
             continue;
@@ -223,12 +309,22 @@ pub fn lex(sql: &str) -> Vec<Token> {
         i += step;
         push(&mut out, Kind::Operator, sql, start, i);
     }
-    out.push(Token { kind: Kind::Eof, text: String::new(), start: n, end: n });
+    out.push(Token {
+        kind: Kind::Eof,
+        text: String::new(),
+        start: n,
+        end: n,
+    });
     out
 }
 
 fn push(out: &mut Vec<Token>, kind: Kind, sql: &str, start: usize, end: usize) {
-    out.push(Token { kind, text: sql[start..end].to_string(), start, end });
+    out.push(Token {
+        kind,
+        text: sql[start..end].to_string(),
+        start,
+        end,
+    });
 }
 
 /// Scan a quoted run starting at `at` (which must be the quote byte).

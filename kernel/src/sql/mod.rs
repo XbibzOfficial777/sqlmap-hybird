@@ -90,7 +90,9 @@ pub unsafe extern "C" fn xk_sql_parse(input: *const c_char) -> *mut c_char {
             })
             .to_string(),
         ),
-        Err(e) => to_ret(json!({"ok": false, "error": e, "normalized": lexer::normalize(&i.sql)}).to_string()),
+        Err(e) => to_ret(
+            json!({"ok": false, "error": e, "normalized": lexer::normalize(&i.sql)}).to_string(),
+        ),
     }
 }
 
@@ -163,7 +165,9 @@ pub unsafe extern "C" fn xk_sql_fingerprint(input: *const c_char) -> *mut c_char
     }
     match serde_json::from_str::<In>(&s) {
         Ok(i) => match payloads::fingerprint_dbms(&i.text) {
-            Some((dbms, version)) => to_ret(json!({"found": true, "dbms": dbms, "version": version}).to_string()),
+            Some((dbms, version)) => {
+                to_ret(json!({"found": true, "dbms": dbms, "version": version}).to_string())
+            }
             None => to_ret(json!({"found": false}).to_string()),
         },
         Err(e) => to_ret(json!({"error": format!("bad json: {}", e)}).to_string()),
@@ -344,7 +348,8 @@ pub unsafe extern "C" fn xk_sql_union_align(input: *const c_char) -> *mut c_char
             let ladder = payloads::order_by_ladder(i.max_columns.min(64));
             let nulls = payloads::union_nulls(
                 i.max_columns.min(64),
-                i.marker_col.map(|c| (c, i.marker.as_deref().unwrap_or("xql"))),
+                i.marker_col
+                    .map(|c| (c, i.marker.as_deref().unwrap_or("xql"))),
             );
             to_ret(json!({"order_by_ladder": ladder, "union_nulls": nulls}).to_string())
         }

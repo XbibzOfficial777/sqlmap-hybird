@@ -15,7 +15,9 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X main.buildVersion={{ .Version }}
+      - -s -w
+      - -X github.com/xqlmap/xqlmap/internal/cli.Version={{ .Version }}
+      - -X github.com/xqlmap/xqlmap/internal/cli.BuildInfo={{ .ShortCommit }}
     goos: [linux, darwin, windows, android]
     goarch: [amd64, arm64]
     ignore:

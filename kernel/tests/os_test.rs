@@ -11,9 +11,16 @@ use xqlmap_kernel::os;
 fn unauthorized_plan_contains_no_executable_sql() {
     for dbms in ["mysql", "postgresql", "mssql", "oracle"] {
         let p = os::plan(dbms, false);
-        assert!(p.steps.is_empty(), "{} leaked steps without authorization", dbms);
         assert!(
-            p.unsupported.as_deref().unwrap_or("").contains("not authorized"),
+            p.steps.is_empty(),
+            "{} leaked steps without authorization",
+            dbms
+        );
+        assert!(
+            p.unsupported
+                .as_deref()
+                .unwrap_or("")
+                .contains("not authorized"),
             "{} must say why it refused",
             dbms
         );
@@ -29,8 +36,10 @@ fn every_created_artefact_has_an_undo() {
         assert!(!p.steps.is_empty(), "{} produced an empty plan", dbms);
         for step in &p.steps {
             let upper = step.sql.to_uppercase();
-            let creates = upper.starts_with("CREATE") || upper.contains(" INTO DUMPFILE")
-                || upper.contains(" INTO OUTFILE") || upper.contains("SP_CONFIGURE");
+            let creates = upper.starts_with("CREATE")
+                || upper.contains(" INTO DUMPFILE")
+                || upper.contains(" INTO OUTFILE")
+                || upper.contains("SP_CONFIGURE");
             if creates && !step.probe {
                 assert!(
                     step.undo.is_some(),
@@ -48,10 +57,20 @@ fn every_created_artefact_has_an_undo() {
 fn cleanup_runs_in_reverse_order() {
     let p = os::plan("mysql", true);
     let undo = p.cleanup();
-    assert!(undo.len() >= 3, "expected several undo steps, got {:?}", undo);
+    assert!(
+        undo.len() >= 3,
+        "expected several undo steps, got {:?}",
+        undo
+    );
     // the DROP FUNCTION for sys_eval must come before the one for sys_exec
-    let eval_at = undo.iter().position(|u| u.contains("sys_eval")).expect("sys_eval drop");
-    let exec_at = undo.iter().position(|u| u.contains("sys_exec")).expect("sys_exec drop");
+    let eval_at = undo
+        .iter()
+        .position(|u| u.contains("sys_eval"))
+        .expect("sys_eval drop");
+    let exec_at = undo
+        .iter()
+        .position(|u| u.contains("sys_exec"))
+        .expect("sys_exec drop");
     assert!(eval_at < exec_at, "undo must unwind in reverse: {:?}", undo);
 }
 
@@ -108,8 +127,15 @@ fn render_is_readable_sql_with_undo_comments() {
     assert!(text.contains("-- 1."));
     assert!(text.contains("-- undo:"));
     // every statement in the render ends with a semicolon
-    for line in text.lines().filter(|l| !l.starts_with("--") && !l.is_empty()) {
-        assert!(line.trim_end().ends_with(';'), "missing terminator: {}", line);
+    for line in text
+        .lines()
+        .filter(|l| !l.starts_with("--") && !l.is_empty())
+    {
+        assert!(
+            line.trim_end().ends_with(';'),
+            "missing terminator: {}",
+            line
+        );
     }
 }
 
@@ -122,7 +148,10 @@ fn web_plan_warns_about_the_leftover_file() {
         .iter()
         .any(|s| s.sql.contains("INTO OUTFILE") && s.sql.contains("0x3c3f706870")));
     assert!(p.caveats.iter().any(|c| c.contains("delete")));
-    assert_eq!(p.exec_template.as_deref(), Some("GET /var/www/html/x.php?c={cmd}"));
+    assert_eq!(
+        p.exec_template.as_deref(),
+        Some("GET /var/www/html/x.php?c={cmd}")
+    );
 }
 
 #[test]

@@ -58,46 +58,215 @@ macro_rules! rule {
 /// The hot set, ordered by empirical success rate in the escalation ladder.
 pub fn native_rules() -> Vec<Rule> {
     vec![
-        rule!("space2comment", "Replace spaces with /**/", 2, [(" ", "/**/")]),
+        rule!(
+            "space2comment",
+            "Replace spaces with /**/",
+            2,
+            [(" ", "/**/")]
+        ),
         rule!("space2plus", "Replace spaces with +", 1, [(" ", "+")]),
-        rule!("space2randomblank", "Space to a random blank char", 3, [(" ", "%09")]),
-        rule!("space2mssqlblank", "Space to MSSQL blank chars", 3, [(" ", "%01")]),
-        rule!("space2hash", "Space to # + newline (MySQL comment)", 3, [(" ", "%23%0A")]),
-        rule!("space2dash", "Space to -- followed by random", 3, [(" ", "--%0A")]),
-        rule!("space2mysqlblank", "Space to MySQL blank chars", 3, [(" ", "%0C")]),
-        rule!("space2mysqldash", "Space to -- + newline", 3, [(" ", "--%0A")]),
-        rule!("apostrophemask", "UTF8 full-width apostrophe", 2, [("'", "%EF%BC%87")]),
-        rule!("apostrophenullencode", "Apostrophe to %00%27", 3, [("'", "%00%27")]),
-        rule!("halfversionedmorekeywords", "Comment-wrap keywords (MySQL <5.1)", 6, [("UNION", "/*!0UNION*/"), ("SELECT", "/*!0SELECT*/")]),
-        rule!("modsecurityversioned", "Versioned comment wrap for ModSecurity", 6, [(" ", "/**/"), ("UNION", "/*!50000UNION*/")]),
-        rule!("modsecurityzeroversioned", "Zero-versioned comment wrap", 6, [(" ", "/**/"), ("UNION", "/*!00000UNION*/")]),
-        rule!("commentbeforeparentheses", "/**/ before (", 3, [("(", "/**/(")]),
-        rule!("concat2concatws", "CONCAT to CONCAT_WS", 4, [("CONCAT(", "CONCAT_WS(MID(CHAR(0),0,0),")]),
+        rule!(
+            "space2randomblank",
+            "Space to a random blank char",
+            3,
+            [(" ", "%09")]
+        ),
+        rule!(
+            "space2mssqlblank",
+            "Space to MSSQL blank chars",
+            3,
+            [(" ", "%01")]
+        ),
+        rule!(
+            "space2hash",
+            "Space to # + newline (MySQL comment)",
+            3,
+            [(" ", "%23%0A")]
+        ),
+        rule!(
+            "space2dash",
+            "Space to -- followed by random",
+            3,
+            [(" ", "--%0A")]
+        ),
+        rule!(
+            "space2mysqlblank",
+            "Space to MySQL blank chars",
+            3,
+            [(" ", "%0C")]
+        ),
+        rule!(
+            "space2mysqldash",
+            "Space to -- + newline",
+            3,
+            [(" ", "--%0A")]
+        ),
+        rule!(
+            "apostrophemask",
+            "UTF8 full-width apostrophe",
+            2,
+            [("'", "%EF%BC%87")]
+        ),
+        rule!(
+            "apostrophenullencode",
+            "Apostrophe to %00%27",
+            3,
+            [("'", "%00%27")]
+        ),
+        rule!(
+            "halfversionedmorekeywords",
+            "Comment-wrap keywords (MySQL <5.1)",
+            6,
+            [("UNION", "/*!0UNION*/"), ("SELECT", "/*!0SELECT*/")]
+        ),
+        rule!(
+            "modsecurityversioned",
+            "Versioned comment wrap for ModSecurity",
+            6,
+            [(" ", "/**/"), ("UNION", "/*!50000UNION*/")]
+        ),
+        rule!(
+            "modsecurityzeroversioned",
+            "Zero-versioned comment wrap",
+            6,
+            [(" ", "/**/"), ("UNION", "/*!00000UNION*/")]
+        ),
+        rule!(
+            "commentbeforeparentheses",
+            "/**/ before (",
+            3,
+            [("(", "/**/(")]
+        ),
+        rule!(
+            "concat2concatws",
+            "CONCAT to CONCAT_WS",
+            4,
+            [("CONCAT(", "CONCAT_WS(MID(CHAR(0),0,0),")]
+        ),
         rule!("equaltolike", "= to LIKE", 2, [("=", " LIKE ")]),
         rule!("greatest", "= to GREATEST", 3, [("=", "=GREATEST(")]),
         rule!("between", "= to BETWEEN", 4, [("=", " BETWEEN 0 AND ")]),
-        rule!("unionalltounion", "UNION ALL to UNION", 1, [("UNION ALL", "UNION")]),
-        rule!("randomcase", "Randomize keyword case", 2, [("SELECT", "SeLeCt"), ("UNION", "UnIoN"), ("AND", "aNd"), ("OR", "oR")]),
-        rule!("charunicodeencode", "Percent-encode to unicode", 5, [("SELECT", "%u0053%u0045%u004C%u0045%u0043%u0054")]),
-        rule!("space2mysqlhash", "Space to # newline", 3, [(" ", "%23%0A")]),
-        rule!("overlongutf8", "Overlong UTF-8 apostrophe", 4, [("'", "%C0%A7")]),
-        rule!("overlongutf8more", "Overlong UTF-8 for every char", 7, [("'", "%C0%A7"), (" ", "%C0%A0")]),
-        rule!("charencode", "URL-encode each char", 4, [("'", "%27"), (" ", "%20"), ("(", "%28"), (")", "%29")]),
-        rule!("charmask", "Bitwise AND mask chars (MSSQL)", 7, [("'", "%01%27")]),
-        rule!("base64encode", "Base64 the payload (needs decoder)", 8, [("__BASE64__", "__BASE64__")]),
-        rule!("multiplespaces", "Insert multiple spaces", 2, [(" ", "    ")]),
+        rule!(
+            "unionalltounion",
+            "UNION ALL to UNION",
+            1,
+            [("UNION ALL", "UNION")]
+        ),
+        rule!(
+            "randomcase",
+            "Randomize keyword case",
+            2,
+            [
+                ("SELECT", "SeLeCt"),
+                ("UNION", "UnIoN"),
+                ("AND", "aNd"),
+                ("OR", "oR")
+            ]
+        ),
+        rule!(
+            "charunicodeencode",
+            "Percent-encode to unicode",
+            5,
+            [("SELECT", "%u0053%u0045%u004C%u0045%u0043%u0054")]
+        ),
+        rule!(
+            "space2mysqlhash",
+            "Space to # newline",
+            3,
+            [(" ", "%23%0A")]
+        ),
+        rule!(
+            "overlongutf8",
+            "Overlong UTF-8 apostrophe",
+            4,
+            [("'", "%C0%A7")]
+        ),
+        rule!(
+            "overlongutf8more",
+            "Overlong UTF-8 for every char",
+            7,
+            [("'", "%C0%A7"), (" ", "%C0%A0")]
+        ),
+        rule!(
+            "charencode",
+            "URL-encode each char",
+            4,
+            [("'", "%27"), (" ", "%20"), ("(", "%28"), (")", "%29")]
+        ),
+        rule!(
+            "charmask",
+            "Bitwise AND mask chars (MSSQL)",
+            7,
+            [("'", "%01%27")]
+        ),
+        rule!(
+            "base64encode",
+            "Base64 the payload (needs decoder)",
+            8,
+            [("__BASE64__", "__BASE64__")]
+        ),
+        rule!(
+            "multiplespaces",
+            "Insert multiple spaces",
+            2,
+            [(" ", "    ")]
+        ),
         rule!("space2newline", "Space to newline", 3, [(" ", "%0A")]),
         rule!("space2tab", "Space to tab", 2, [(" ", "%09")]),
-        rule!("percentage", "Prefix each char with %", 5, [(" ", "%25%20")]),
+        rule!(
+            "percentage",
+            "Prefix each char with %",
+            5,
+            [(" ", "%25%20")]
+        ),
         rule!("plus2concat", "+ to CONCAT (MSSQL)", 4, [("+", "+CONCAT+")]),
         rule!("hex2char", "UNHEX to CHAR", 5, [("UNHEX(", "CHAR(")]),
-        rule!("binary", "Inject binary keyword", 6, [("UNION", "UNION/**/BINARY")]),
-        rule!("unmagicquotes", "Escape for GBK + magic_quotes", 4, [("%bf%27", "%bf%5c%27")]),
-        rule!("luanginx", "Lua-Nginx WAF bypass", 5, [(" ", "%0b"), ("'", "%0b%27")]),
-        rule!("uppercase", "Uppercase keywords", 1, [("select", "SELECT"), ("union", "UNION"), ("and", "AND"), ("or", "OR")]),
+        rule!(
+            "binary",
+            "Inject binary keyword",
+            6,
+            [("UNION", "UNION/**/BINARY")]
+        ),
+        rule!(
+            "unmagicquotes",
+            "Escape for GBK + magic_quotes",
+            4,
+            [("%bf%27", "%bf%5c%27")]
+        ),
+        rule!(
+            "luanginx",
+            "Lua-Nginx WAF bypass",
+            5,
+            [(" ", "%0b"), ("'", "%0b%27")]
+        ),
+        rule!(
+            "uppercase",
+            "Uppercase keywords",
+            1,
+            [
+                ("select", "SELECT"),
+                ("union", "UNION"),
+                ("and", "AND"),
+                ("or", "OR")
+            ]
+        ),
         rule!("space2commentdb2", "DB2 space bypass", 3, [(" ", "/**/")]),
-        rule!("versionedkeywords", "Comment-wrap all keywords", 6, [("SELECT", "/*!SELECT*/"), ("UNION", "/*!UNION*/")]),
-        rule!("versionedmorekeywordsfull", "Versioned comments + space", 7, [(" ", "/**/"), ("SELECT", "/*!SELECT*/"), ("UNION", "/*!UNION*/")]),
+        rule!(
+            "versionedkeywords",
+            "Comment-wrap all keywords",
+            6,
+            [("SELECT", "/*!SELECT*/"), ("UNION", "/*!UNION*/")]
+        ),
+        rule!(
+            "versionedmorekeywordsfull",
+            "Versioned comments + space",
+            7,
+            [
+                (" ", "/**/"),
+                ("SELECT", "/*!SELECT*/"),
+                ("UNION", "/*!UNION*/")
+            ]
+        ),
     ]
 }
 
@@ -121,11 +290,16 @@ pub fn register_rule(r: Rule) {
 
 /// Look a rule up: native table first, then the runtime registry.
 pub fn find_rule(name: &str) -> Option<Rule> {
-    if let Some(r) = native_rules().into_iter().find(|r| r.name.eq_ignore_ascii_case(name)) {
+    if let Some(r) = native_rules()
+        .into_iter()
+        .find(|r| r.name.eq_ignore_ascii_case(name))
+    {
         return Some(r);
     }
     let g = registry().lock().unwrap_or_else(|e| e.into_inner());
-    g.iter().find(|r| r.name.eq_ignore_ascii_case(name)).cloned()
+    g.iter()
+        .find(|r| r.name.eq_ignore_ascii_case(name))
+        .cloned()
 }
 
 pub fn custom_rules() -> Vec<Rule> {
@@ -162,13 +336,37 @@ pub fn ladder(stage: u8) -> Vec<String> {
         vec![],
         vec!["space2comment"],
         vec!["space2comment", "randomcase"],
-        vec!["space2comment", "randomcase", "apostrophemask", "unionalltounion"],
-        vec!["space2comment", "randomcase", "halfversionedmorekeywords", "equaltolike"],
-        vec!["modsecurityversioned", "randomcase", "charencode", "commentbeforeparentheses"],
-        vec!["versionedmorekeywordsfull", "space2hash", "overlongutf8", "charencode"],
+        vec![
+            "space2comment",
+            "randomcase",
+            "apostrophemask",
+            "unionalltounion",
+        ],
+        vec![
+            "space2comment",
+            "randomcase",
+            "halfversionedmorekeywords",
+            "equaltolike",
+        ],
+        vec![
+            "modsecurityversioned",
+            "randomcase",
+            "charencode",
+            "commentbeforeparentheses",
+        ],
+        vec![
+            "versionedmorekeywordsfull",
+            "space2hash",
+            "overlongutf8",
+            "charencode",
+        ],
     ];
-    l.get(stage as usize).cloned().unwrap_or_else(|| l[l.len() - 1].to_vec())
-        .into_iter().map(|s| s.to_string()).collect()
+    l.get(stage as usize)
+        .cloned()
+        .unwrap_or_else(|| l[l.len() - 1].to_vec())
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 /// Minimal but honest parser for original `tamper/*.py` scripts: picks up
@@ -248,8 +446,13 @@ fn take_call_args(s: &str) -> Option<Vec<String>> {
 
 fn unpy(s: &str) -> String {
     let t = s.trim();
-    let t = t.strip_prefix('r').or_else(|| t.strip_prefix('u')).unwrap_or(t);
-    if t.len() >= 2 && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\''))) {
+    let t = t
+        .strip_prefix('r')
+        .or_else(|| t.strip_prefix('u'))
+        .unwrap_or(t);
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
         return unescape(&t[1..t.len() - 1]);
     }
     t.to_string()
@@ -291,8 +494,10 @@ fn unescape(s: &str) -> String {
 pub extern "C" fn xk_tamper_list() -> *mut c_char {
     let v: Vec<_> = native_rules()
         .into_iter()
-        .map(|r| json!({"name": r.name, "desc": r.description, "strength": r.strength,
-                        "precondition": r.precondition, "ops": r.ops.len()}))
+        .map(|r| {
+            json!({"name": r.name, "desc": r.description, "strength": r.strength,
+                        "precondition": r.precondition, "ops": r.ops.len()})
+        })
         .collect();
     to_ret(json!({ "rules": v }).to_string())
 }

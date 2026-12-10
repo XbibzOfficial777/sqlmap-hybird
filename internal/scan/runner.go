@@ -30,13 +30,17 @@ import (
 
 // Report is the final machine-readable artifact.
 type Report struct {
-	Version    string             `json:"version"`
-	StartedAt  time.Time          `json:"started_at"`
-	DurationMS int64              `json:"duration_ms"`
-	Targets    []string           `json:"targets"`
-	WAF        any                `json:"waf,omitempty"`
-	Discover   map[string]any     `json:"discovery,omitempty"`
-	Findings   []detect.Finding   `json:"findings"`
+	Version    string           `json:"version"`
+	StartedAt  time.Time        `json:"started_at"`
+	DurationMS int64            `json:"duration_ms"`
+	Targets    []string         `json:"targets"`
+	WAF        any              `json:"waf,omitempty"`
+	Discover   map[string]any   `json:"discovery,omitempty"`
+	Findings   []detect.Finding `json:"findings"`
+	// Unreached lists targets that could not be contacted at all. A run where
+	// every target was unreachable is a runtime failure, not a clean bill of
+	// health — the distinction matters when this is wired into CI.
+	Unreached  []string           `json:"unreached,omitempty"`
 	Enumerated []enum.Enumeration `json:"enumerated,omitempty"`
 	Stats      map[string]any     `json:"stats"`
 }
@@ -146,6 +150,7 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		eng.Scan(ctx, t)
 	}
 	rep.Findings = eng.Findings()
+	rep.Unreached = eng.Unreached()
 
 	// ---- stage 4: enumeration on the strongest finding
 	if (r.Opts.EnumDBS || r.Opts.EnumTables || r.Opts.EnumColumns || r.Opts.Dump) && len(rep.Findings) > 0 {

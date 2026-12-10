@@ -116,7 +116,8 @@ pub unsafe extern "C" fn xk_probe_verdict(input: *const c_char) -> *mut c_char {
     };
     let tol = i.len_tolerance.unwrap_or(24);
     // Group true/false pairs by tag prefix ("single-quote:true"/":false").
-    let mut groups: BTreeMap<String, (Option<&ProbeResult>, Option<&ProbeResult>)> = BTreeMap::new();
+    let mut groups: BTreeMap<String, (Option<&ProbeResult>, Option<&ProbeResult>)> =
+        BTreeMap::new();
     for r in &i.results {
         let (base, kind) = match r.tag.rsplit_once(':') {
             Some(v) => v,
@@ -183,8 +184,10 @@ pub unsafe extern "C" fn xk_diff(input: *const c_char) -> *mut c_char {
     };
     let ta: Vec<&str> = i.a.split_whitespace().collect();
     let tb: Vec<&str> = i.b.split_whitespace().collect();
-    let (sa, sb): (std::collections::BTreeSet<&str>, std::collections::BTreeSet<&str>) =
-        (ta.iter().copied().collect(), tb.iter().copied().collect());
+    let (sa, sb): (
+        std::collections::BTreeSet<&str>,
+        std::collections::BTreeSet<&str>,
+    ) = (ta.iter().copied().collect(), tb.iter().copied().collect());
     let inter = sa.intersection(&sb).count();
     let union = sa.union(&sb).count().max(1);
     let jaccard = inter as f64 / union as f64;

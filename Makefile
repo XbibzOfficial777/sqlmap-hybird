@@ -1,12 +1,15 @@
 # xqlmap — Rust kernel + Go orchestrator
 SHELL := /bin/bash
 BIN   := bin/xqlmap
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 3.1.0)
+LDFLAGS := -s -w -X github.com/xqlmap/xqlmap/internal/cli.Version=$(VERSION) \
+           -X github.com/xqlmap/xqlmap/internal/cli.BuildInfo=$(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 GOOS  ?= $(shell go env GOOS)
 GOARCH?= $(shell go env GOARCH)
 KERNEL_DIR := kernel
 NATIVE     := internal/kernel/native/$(GOOS)/$(GOARCH)
 
-.PHONY: all kernel kernel-lib go build test lint bench integration clean install dist portable snapshot release cross
+.PHONY: all kernel kernel-lib go build test lint lint-full bench integration clean install dist portable snapshot release cross verify-release
 
 all: build
 
@@ -20,7 +23,7 @@ kernel:
 ## build: kernel + orchestrator -> bin/xqlmap
 build: kernel
 	@echo "==> go orchestrator"
-	CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o $(BIN) ./cmd/xqlmap
+	CGO_ENABLED=1 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/xqlmap
 	@ls -lh $(BIN)
 
 ## kernel-lib: only stage the already-built archive (used when Rust is absent)
@@ -30,7 +33,7 @@ kernel-lib:
 
 ## portable: build without cgo (kernel-free fallback binary)
 portable:
-	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/xqlmap-nocgo ./cmd/xqlmap
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/xqlmap-nocgo ./cmd/xqlmap
 
 ## test: unit tests for both languages
 test:
@@ -47,11 +50,20 @@ bench:
 	cd $(KERNEL_DIR) && cargo test --release --test perf -- --nocapture
 	@command -v python3 >/dev/null && python3 bench/bench.py --repo ../sqlmap-xbibz || true
 
-## lint
+## lint: formatting, vet, and the project's structural invariants
+##   `make lint` stays memory-light (safe on a small VM).
+##   `make lint-full` adds clippy, which needs >2 GB and a kernel build.
 lint:
-	cd $(KERNEL_DIR) && cargo fmt --check && cargo clippy -- -D warnings
-	go vet ./...
-	gofmt -l . | (! grep .) || (echo "gofmt needed"; exit 1)
+	@test -z "$$(gofmt -l . )" || (gofmt -l . ; echo "gofmt needed"; exit 1)
+	cd $(KERNEL_DIR) && cargo fmt --check
+	go run ./scripts/gocheck
+
+lint-full: lint
+	cd $(KERNEL_DIR) && cargo clippy --all-targets -- -D warnings
+
+## verify-release: check dist/ matches what install.sh downloads
+verify-release:
+	./scripts/verify-release.sh dist
 
 ## install: build and install to PREFIX (default ~/.local)
 install: build

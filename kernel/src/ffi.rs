@@ -11,7 +11,8 @@
 use std::os::raw::c_char;
 
 /// Progress/event callback. Return non-zero to request cancellation.
-pub type EventCb = extern "C" fn(ud: *mut std::os::raw::c_void, event: *const c_char, len: usize) -> i32;
+pub type EventCb =
+    extern "C" fn(ud: *mut std::os::raw::c_void, event: *const c_char, len: usize) -> i32;
 /// HTTP request executor implemented by the Go side.
 pub type HttpCb = extern "C" fn(
     ud: *mut std::os::raw::c_void,
@@ -61,7 +62,10 @@ impl Ctx {
         if rc != 0 || out.is_null() {
             return None;
         }
-        let s = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(out as *const u8, out_len)).into_owned() };
+        let s = unsafe {
+            String::from_utf8_lossy(std::slice::from_raw_parts(out as *const u8, out_len))
+                .into_owned()
+        };
         unsafe { xk_free(out) };
         Some(s)
     }

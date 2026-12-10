@@ -10,21 +10,57 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  kernel:
-    name: Kernel (Rust)
+  # Fast, memory-light gate: formatting and the custom structural checks. Runs
+  # first so a typo does not burn ten minutes of runner time.
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.24" }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: rustfmt
+        run: cargo fmt --manifest-path kernel/Cargo.toml --check
+      - name: gofmt
+        run: test -z "$(gofmt -l . )"
+      - name: vet + structural checks
+        run: go run ./scripts/gocheck
+      - name: shellcheck (if available)
+        run: |
+          if command -v shellcheck >/dev/null; then
+            shellcheck -S warning install.sh scripts/*.sh || true
+          else
+            echo "shellcheck not installed, skipping"
+          fi
+
+  # clippy needs a kernel build and peaks above 2 GB; it gets its own job so it
+  # cannot starve the test jobs on a constrained runner.
+  clippy:
+    name: Clippy (Rust)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: kernel
-      - name: fmt
-        run: cargo fmt --manifest-path kernel/Cargo.toml --check
       - name: clippy
         run: cargo clippy --manifest-path kernel/Cargo.toml --all-targets -- -D warnings
+
+  kernel:
+    name: Kernel tests (Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kernel
       - name: test
         run: cargo test --manifest-path kernel/Cargo.toml --release
       - name: build staticlib
@@ -47,16 +83,15 @@ jobs:
         with:
           name: kernel-linux-amd64
           path: internal/kernel/native/linux/amd64
-      - name: vet
-        run: go vet ./...
-      - name: fmt
-        run: test -z "$(gofmt -l . | grep -v '^vendor/')"
       - name: unit tests
         run: go test ./...
       - name: integration tests
-        run: go test -tags integration ./internal/scan/ -run Integration -v
+        run: go test -tags integration ./internal/scan/ -v
       - name: build
-        run: CGO_ENABLED=1 go build -trimpath -o bin/xqlmap ./cmd/xqlmap
+        run: |
+          CGO_ENABLED=1 go build -trimpath \
+            -ldflags "-X github.com/xqlmap/xqlmap/internal/cli.Version=ci -X github.com/xqlmap/xqlmap/internal/cli.BuildInfo=${{ github.sha }}" \
+            -o bin/xqlmap ./cmd/xqlmap
       - name: selftest
         run: ./bin/xqlmap --selftest
       - name: benchmarks
@@ -66,6 +101,9 @@ jobs:
           name: bench-go
           path: bench-go.txt
 
+  # The degraded build is a shipped artefact (portable tarball), so it must be
+  # exercised, not just compiled. This job caught a real breakage: the os-engine
+  # types lived in a cgo-only file and `CGO_ENABLED=0` stopped compiling.
   no-cgo:
     name: Degraded build (no cgo)
     runs-on: ubuntu-latest
@@ -73,9 +111,26 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: { go-version: "1.24" }
-      - run: CGO_ENABLED=0 go build -o /tmp/xqlmap ./cmd/xqlmap
-      - run: /tmp/xqlmap --version
+      - run: CGO_ENABLED=0 go build -trimpath -o /tmp/xqlmap ./cmd/xqlmap
+      - name: version reports an unlinked kernel
+        run: /tmp/xqlmap --version | tee /tmp/v.txt && grep -q "kernel unlinked" /tmp/v.txt
+      - name: selftest fails loudly instead of silently degrading
+        run: |
+          set +e
+          /tmp/xqlmap --selftest
+          code=$?
+          set -e
+          test "$code" -ne 0
+      - name: detection still runs
+        run: |
+          go build -o /tmp/target ./internal/testserver
+          /tmp/target & sleep 2
+          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=B
+          kill %1
 
+  # Cross-compilation is the part of the release that historically broke: the
+  # old job called a script that does not exist and requested a triple that
+  # cannot be built. It now builds exactly what the release ships.
   cross:
     name: Cross-compile kernels
     runs-on: ubuntu-latest
@@ -83,13 +138,11 @@ jobs:
       fail-fast: false
       matrix:
         target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
           - x86_64-unknown-linux-musl
           - aarch64-unknown-linux-musl
-          - aarch64-linux-android
           - x86_64-pc-windows-gnu
-          - aarch64-pc-windows-gnullvm
-          - x86_64-apple-darwin
-          - aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -101,11 +154,44 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu gcc-mingw-w64-x86-64 musl-tools
-      - name: Build
+      - name: Build and stage
         run: ./scripts/build-kernel.sh
         env:
           TRIPLES: ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: kernel-${{ matrix.target }}
-          path: internal/kernel/native/**
+          path: internal/kernel/native/**/libxqlmap_kernel.a
+
+  # End-to-end against a real Linux binary built the same way a user gets it.
+  smoke:
+    name: Release smoke test
+    runs-on: ubuntu-latest
+    needs: [go, cross]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.24" }
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-x86_64-unknown-linux-gnu
+          path: internal/kernel/native/linux/amd64
+      - name: build
+        run: CGO_ENABLED=1 go build -trimpath -o /tmp/xqlmap ./cmd/xqlmap
+      - name: doctor
+        run: /tmp/xqlmap --doctor
+      - name: scan a live target
+        run: |
+          go build -o /tmp/target ./internal/testserver
+          /tmp/target & sleep 2
+          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=BEUST --escalate 4 --json > /tmp/report.json
+          grep -q '"technique"' /tmp/report.json
+          kill %1
+      - name: shell and os-engine refuse without acknowledgement
+        run: |
+          /tmp/target & sleep 2
+          set +e
+          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --technique=B --os-cmd=id 2>&1 | tee /tmp/os.txt
+          set -e
+          grep -qi "refusing" /tmp/os.txt
+          kill %1

@@ -175,6 +175,31 @@ Everything in this document is reproducible from the repo.
 | Regression safety | live target only | 6 recorded fixtures + false-positive controls, no network needed |
 | Test count | 39 | **Rust 44 · Go 48 · 7 end-to-end** |
 
+## 6d. What round 5 added (production hardening)
+
+No new attack surface; this round is about the difference between "works in the
+demo" and "safe to put in a pipeline".
+
+| # | Problem | Where | Fix |
+|---|---|---|---|
+| 24 | Linux release archives were built from the **musl** triple but linked with the glibc system linker: every Linux release would fail to link, or link into something nobody had run | `scripts/build-kernel.sh`, CI matrix | gnu triples for release; musl stays opt-in by name |
+| 25 | The CI `cross` job called `./scripts/build-all.sh` from a job that never checked out a Go toolchain, and requested `aarch64-pc-windows-gnullvm`, which cannot be cross-built on a stock Linux runner | `.github/workflows/ci.yml` | matrix reduced to what is actually shipped; separate smoke job runs the built binary |
+| 26 | `CGO_ENABLED=0` did not compile: the os-engine types were declared in a cgo-only file, so the "portable" artefact was broken and its CI job could never pass | `internal/kernel/types.go` | types and the renderer moved out of the cgo build |
+| 27 | Version was hard-coded `3.1.0` in three places; `-ldflags` in GoReleaser pointed at a symbol that did not exist (`main.buildVersion`) | `internal/cli/version.go`, Makefile, goreleaser, install.sh | one overridable variable, injected by every build path, printed by `--version` |
+| 28 | A second `Ctrl-C` killed the process mid-cleanup, which can leave a UDF or web shell behind | `cmd/xqlmap/main.go` | first signal cancels and cleans up; a third is required to force-quit |
+| 29 | Exit code was `0` whether the target was clean, unreachable, or injectable | `cmd/xqlmap/main.go`, `internal/detect` | `0` clean · `1` found · `2` usage · `3` runtime; unreachable targets are recorded, never reported as clean |
+| 30 | `--auto` (the flag people put in cron) could ride along with command-execution flags | `internal/cli` | the acknowledgement invariant is enforced in `Parse`, and `--auto` never sets `--os-*` |
+| 31 | Lint was aspirational: `go vet` unused, clippy never run, and the `*_test.go` file with the FFI stress test did not exist | `scripts/gocheck`, `Makefile` | `make lint` = gofmt + rustfmt + vet analyzers + five structural invariants (dialect parity, API os-gate, undo pairing, credential logging, gitignore); `make lint-full` adds clippy |
+| 32 | `internal/kernel` had no tests at all: the cgo boundary was only exercised indirectly | `internal/kernel/ffi_stress_test.go` | 16 goroutines × 40 calls under `-race`, plus concurrent dialect normalisation |
+
+### Release verification
+
+`scripts/verify-release.sh` fails the release job when `dist/` does not contain
+exactly the artefacts `install.sh` asks for, when an archive has no `xqlmap`
+binary, or when an archive is implausibly small. It runs **before** the upload
+step, because a broken release is cheap to catch there and expensive to catch in
+someone's `curl | bash`.
+
 ## 6c. What round 4 added
 
 | Area | Before | Now |

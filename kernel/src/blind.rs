@@ -166,7 +166,11 @@ pub unsafe extern "C" fn xk_blind_extract(ctx: *mut Ctx, input: *const c_char) -
         value: out,
         queries,
         elapsed_ms: start.elapsed().as_millis(),
-        confidence: if max_len == 0 { 0.0 } else { confidence_hits as f64 / max_len as f64 },
+        confidence: if max_len == 0 {
+            0.0
+        } else {
+            confidence_hits as f64 / max_len as f64
+        },
     };
     to_ret(json!({"result": res, "algorithm": "bisection-adaptive"}).to_string())
 }

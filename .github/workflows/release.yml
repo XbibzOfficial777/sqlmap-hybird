@@ -18,12 +18,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: >-
+            x86_64-unknown-linux-gnu,
+            aarch64-unknown-linux-gnu,
             x86_64-unknown-linux-musl,
             aarch64-unknown-linux-musl,
             x86_64-apple-darwin,
             aarch64-apple-darwin,
-            x86_64-pc-windows-gnu,
-            aarch64-linux-android
+            x86_64-pc-windows-gnu
       - name: Cross linkers
         run: |
           sudo apt-get update
@@ -40,9 +41,13 @@ jobs:
             name="xqlmap_${GITHUB_REF_NAME#v}_$1_$2_nocgo"
             mkdir -p "dist/$name"
             bin=xqlmap; [ "$1" = windows ] && bin=xqlmap.exe
-            CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w" -o "dist/$name/$bin" ./cmd/xqlmap
+            CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath \
+              -ldflags "-s -w -X github.com/xqlmap/xqlmap/internal/cli.Version=${GITHUB_REF_NAME#v} -X github.com/xqlmap/xqlmap/internal/cli.BuildInfo=${GITHUB_SHA::7}" \
+              -o "dist/$name/$bin" ./cmd/xqlmap
             ( cd dist && tar -czf "$name.tar.gz" -C "$name" "$bin" && rm -rf "$name" )
           done
+      - name: Verify the release artefacts are what the installer expects
+        run: ./scripts/verify-release.sh dist
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*.tar.gz

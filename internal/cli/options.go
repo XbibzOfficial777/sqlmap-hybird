@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-const Version = "3.1.0"
+// Version lives in version.go so it can be overridden at link time.
 
 // Options is the fully-resolved run configuration.
 type Options struct {
@@ -74,17 +74,18 @@ type Options struct {
 	APIKey   string // --api-key: bearer token required in API mode
 	APITasks int    // --api-tasks: max concurrent tasks
 
-	OSCmd       string // --os-cmd: run one command on the DBMS host
-	OSShell     bool   // --os-shell: interactive command console
-	OSChannel   string // dbms (default) | web
-	OSPath      string // --os-path: filesystem path for the web channel
-	DryRunOS    bool   // print the execution plan without sending anything
-	Authorized  bool   // explicit acknowledgement required by --os-cmd/--os-shell
-	Shell       bool   // --shell: interactive SQL console over a confirmed injection
-	ShowHelp    bool
-	ShowVersion bool
-	SelfTest    bool
-	Doctor      bool
+	OSCmd            string // --os-cmd: run one command on the DBMS host
+	OSShell          bool   // --os-shell: interactive command console
+	OSChannel        string // dbms (default) | web
+	OSPath           string // --os-path: filesystem path for the web channel
+	NoFailOnFindings bool   // exit 0 even when an injection is confirmed
+	DryRunOS         bool   // print the execution plan without sending anything
+	Authorized       bool   // explicit acknowledgement required by --os-cmd/--os-shell
+	Shell            bool   // --shell: interactive SQL console over a confirmed injection
+	ShowHelp         bool
+	ShowVersion      bool
+	SelfTest         bool
+	Doctor           bool
 }
 
 func Defaults() *Options {
@@ -172,6 +173,7 @@ func specs() []spec {
 		{"os-path", "PATH", "string", nil, "Filesystem path for --os-channel=web"},
 		{"i-am-authorized", "", "bool", nil, "Acknowledge that you may run commands on this host"},
 		{"dry-run-os", "", "bool", nil, "Print the command-execution plan and exit"},
+		{"no-fail-on-findings", "", "bool", nil, "Exit 0 even when an injection is confirmed"},
 		{"selftest", "", "bool", nil, "Run engine self-test"},
 		{"doctor", "", "bool", nil, "Check environment and kernel"},
 	}
@@ -313,6 +315,8 @@ func Parse(argv []string) (*Options, error) {
 			}
 		case "os-path":
 			sp[i].apply = func(o *Options, v string) error { o.OSPath = v; return nil }
+		case "no-fail-on-findings":
+			sp[i].apply = func(o *Options, v string) error { o.NoFailOnFindings = truthy(v); return nil }
 		case "dry-run-os":
 			sp[i].apply = func(o *Options, v string) error { o.DryRunOS = truthy(v); return nil }
 		case "i-am-authorized":
@@ -418,6 +422,19 @@ func (o *Options) Validate() error {
 		if o.Level < 2 {
 			o.Level = 2
 		}
+		// A convenience mode must never cross into command execution: --auto is
+		// what people put in CI and cron, and "run commands on the host" is not
+		// a default. Explicit --os-* flags still win; the acknowledgement gate
+		// below applies on top of either mode.
+	}
+	// Guard the acknowledgement invariant in one place: nothing that executes
+	// commands may proceed without it, whatever combination of flags arrived.
+	if (o.OSCmd != "" || o.OSShell) && !o.Authorized && !o.DryRunOS && o.Batch {
+		// In batch mode there is nobody to prompt; refuse here rather than
+		// discovering it halfway through a run.
+		return errors.New("--os-cmd/--os-shell need an explicit acknowledgement: " +
+			"add --i-am-authorized (or drop --batch for an interactive prompt, " +
+			"or use --dry-run-os to preview the plan)")
 	}
 	return nil
 }
@@ -496,6 +513,10 @@ API
 MISC
   --selftest               verify the Rust kernel link
   --doctor                 environment + kernel diagnostics
+  --no-fail-on-findings    exit 0 even when an injection is confirmed
   --version  -h, --help
+
+EXIT CODES
+  0 nothing injectable · 1 injection confirmed · 2 bad usage · 3 runtime failure
 `
 }

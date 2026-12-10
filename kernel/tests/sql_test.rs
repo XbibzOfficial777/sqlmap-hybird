@@ -9,9 +9,17 @@ use xqlmap_kernel::sql::{lexer, parser, payloads, rewriter};
 fn lexer_never_splits_inside_literals() {
     let sql = "SELECT 'a -- b', \"c /* d */\", `weird name` FROM t WHERE x='it''s'";
     let toks = lexer::lex(sql);
-    let strings: Vec<&str> = toks.iter().filter(|t| t.kind == lexer::Kind::Str).map(|t| t.text.as_str()).collect();
+    let strings: Vec<&str> = toks
+        .iter()
+        .filter(|t| t.kind == lexer::Kind::Str)
+        .map(|t| t.text.as_str())
+        .collect();
     assert_eq!(strings, vec!["'a -- b'", "'it''s'"]);
-    let idents: Vec<&str> = toks.iter().filter(|t| t.kind == lexer::Kind::QuotedIdent).map(|t| t.text.as_str()).collect();
+    let idents: Vec<&str> = toks
+        .iter()
+        .filter(|t| t.kind == lexer::Kind::QuotedIdent)
+        .map(|t| t.text.as_str())
+        .collect();
     assert_eq!(idents, vec!["\"c /* d */\"", "`weird name`"]);
 }
 
@@ -19,25 +27,42 @@ fn lexer_never_splits_inside_literals() {
 fn lexer_handles_comments() {
     let sql = "1 UNION/**/SELECT 1 -- trailing\n# hash\n/* block */ 2";
     let toks = lexer::lex(sql);
-    let comments: Vec<&str> = toks.iter().filter(|t| t.kind == lexer::Kind::Comment).map(|t| t.text.as_str()).collect();
+    let comments: Vec<&str> = toks
+        .iter()
+        .filter(|t| t.kind == lexer::Kind::Comment)
+        .map(|t| t.text.as_str())
+        .collect();
     assert_eq!(comments.len(), 4, "got {:?}", comments);
     // The comment must not swallow the rest of the payload.
-    assert_eq!(toks.iter().filter(|t| t.kind == lexer::Kind::Number).count(), 3);
+    assert_eq!(
+        toks.iter()
+            .filter(|t| t.kind == lexer::Kind::Number)
+            .count(),
+        3
+    );
 }
 
 #[test]
 fn lexer_handles_postgres_dollar_quoting() {
     let sql = "SELECT $tag$ hello 'world' $tag$";
     let toks = lexer::lex(sql);
-    let s: Vec<&str> = toks.iter().filter(|t| t.kind == lexer::Kind::Str).map(|t| t.text.as_str()).collect();
+    let s: Vec<&str> = toks
+        .iter()
+        .filter(|t| t.kind == lexer::Kind::Str)
+        .map(|t| t.text.as_str())
+        .collect();
     assert_eq!(s, vec!["$tag$ hello 'world' $tag$"]);
 }
 
 #[test]
 fn lexer_handles_escape_strings_and_brackets() {
     let toks = lexer::lex("SELECT E'a\\'b', [col with ]] bracket] FROM t");
-    assert!(toks.iter().any(|t| t.kind == lexer::Kind::Str && t.text.starts_with("E'")));
-    assert!(toks.iter().any(|t| t.kind == lexer::Kind::QuotedIdent && t.text.starts_with('[')));
+    assert!(toks
+        .iter()
+        .any(|t| t.kind == lexer::Kind::Str && t.text.starts_with("E'")));
+    assert!(toks
+        .iter()
+        .any(|t| t.kind == lexer::Kind::QuotedIdent && t.text.starts_with('[')));
 }
 
 #[test]
@@ -49,7 +74,11 @@ fn normalize_strips_comments_and_case() {
 #[test]
 fn normalize_keeps_literal_contents() {
     let n = lexer::normalize("SELECT 'select from where' -- not a keyword\n");
-    assert!(n.contains("'select from where'"), "literal was lowercased: {}", n);
+    assert!(
+        n.contains("'select from where'"),
+        "literal was lowercased: {}",
+        n
+    );
 }
 
 // ---------------------------------------------------------------- parser
@@ -90,7 +119,8 @@ fn parser_counts_union_arity() {
 
 #[test]
 fn parser_handles_functions_and_between() {
-    let st = parser::parse("SELECT count(*) FROM t WHERE id BETWEEN 1 AND 10 AND len(name) > 3").unwrap();
+    let st = parser::parse("SELECT count(*) FROM t WHERE id BETWEEN 1 AND 10 AND len(name) > 3")
+        .unwrap();
     let sel = match st {
         parser::Statement::Select(s) => s,
         _ => panic!(),
@@ -101,7 +131,8 @@ fn parser_handles_functions_and_between() {
 
 #[test]
 fn parser_handles_in_list_and_is_null() {
-    let st = parser::parse("SELECT * FROM t WHERE id IN (1,2,3) AND x IS NOT NULL AND y LIKE 'a%'").unwrap();
+    let st = parser::parse("SELECT * FROM t WHERE id IN (1,2,3) AND x IS NOT NULL AND y LIKE 'a%'")
+        .unwrap();
     let sel = match st {
         parser::Statement::Select(s) => s,
         _ => panic!(),
@@ -147,22 +178,36 @@ fn parser_handles_injection_shaped_sql() {
 fn rewriter_does_not_touch_literal_contents() {
     let r = rewriter::rewrite(
         "SELECT 'a b c' FROM t WHERE name='x y'",
-        &rewriter::RewriteOpts { comment_spaces: true, ..Default::default() },
+        &rewriter::RewriteOpts {
+            comment_spaces: true,
+            ..Default::default()
+        },
     );
     assert!(r.sql.contains("'a b c'"), "literal corrupted: {}", r.sql);
     assert!(r.sql.contains("'x y'"), "literal corrupted: {}", r.sql);
     // but the space between real tokens IS rewritten (and no space inside the
     // literals was touched — that is the property under test)
     assert!(r.sql.starts_with("SELECT"), "{}", r.sql);
-    assert!(!r.sql.contains("SELECT 'a b c'"), "token spaces not rewritten: {}", r.sql);
-    assert!(r.sql.matches("/*").count() >= 3, "expected inline comments: {}", r.sql);
+    assert!(
+        !r.sql.contains("SELECT 'a b c'"),
+        "token spaces not rewritten: {}",
+        r.sql
+    );
+    assert!(
+        r.sql.matches("/*").count() >= 3,
+        "expected inline comments: {}",
+        r.sql
+    );
 }
 
 #[test]
 fn rewriter_recases_only_keywords() {
     let r = rewriter::rewrite(
         "select id from users where name='Select'",
-        &rewriter::RewriteOpts { keyword_case: "upper".into(), ..Default::default() },
+        &rewriter::RewriteOpts {
+            keyword_case: "upper".into(),
+            ..Default::default()
+        },
     );
     assert!(r.sql.starts_with("SELECT"), "{}", r.sql);
     assert!(r.sql.contains("'Select'"), "literal recased: {}", r.sql);
@@ -170,7 +215,14 @@ fn rewriter_recases_only_keywords() {
 
 #[test]
 fn rewriter_versioned_comments() {
-    let r = rewriter::rewrite("SELECT 1 FROM t", &rewriter::RewriteOpts { versioned_comments: true, version_number: "50000".into(), ..Default::default() });
+    let r = rewriter::rewrite(
+        "SELECT 1 FROM t",
+        &rewriter::RewriteOpts {
+            versioned_comments: true,
+            version_number: "50000".into(),
+            ..Default::default()
+        },
+    );
     assert!(r.sql.contains("/*!50000SELECT*/"), "{}", r.sql);
     assert!(r.sql.contains("/*!50000FROM*/"), "{}", r.sql);
     // the bare number must survive unwrapped
@@ -179,13 +231,25 @@ fn rewriter_versioned_comments() {
 
 #[test]
 fn rewriter_hex_strings_match_original_bytes() {
-    let r = rewriter::rewrite("SELECT 'AB' FROM t", &rewriter::RewriteOpts { hex_strings: true, ..Default::default() });
+    let r = rewriter::rewrite(
+        "SELECT 'AB' FROM t",
+        &rewriter::RewriteOpts {
+            hex_strings: true,
+            ..Default::default()
+        },
+    );
     assert!(r.sql.contains("0x4142"), "{}", r.sql);
 }
 
 #[test]
 fn rewriter_split_strings_is_equivalent_sql() {
-    let r = rewriter::rewrite("SELECT 'abcdefgh' FROM t", &rewriter::RewriteOpts { split_strings: true, ..Default::default() });
+    let r = rewriter::rewrite(
+        "SELECT 'abcdefgh' FROM t",
+        &rewriter::RewriteOpts {
+            split_strings: true,
+            ..Default::default()
+        },
+    );
     assert!(r.sql.contains("CONCAT('abcd','efgh')"), "{}", r.sql);
 }
 
@@ -198,7 +262,10 @@ fn rewriter_drops_existing_comments() {
     // ...and are dropped only when explicitly requested.
     let r = rewriter::rewrite(
         "1/**/UNION/**/SELECT",
-        &rewriter::RewriteOpts { strip_comments: true, ..Default::default() },
+        &rewriter::RewriteOpts {
+            strip_comments: true,
+            ..Default::default()
+        },
     );
     assert!(r.comments_removed >= 2);
     assert!(!r.sql.contains("/**/"), "{}", r.sql);
@@ -208,7 +275,13 @@ fn rewriter_drops_existing_comments() {
 
 #[test]
 fn rewriter_collapses_whitespace() {
-    let r = rewriter::rewrite("1   UNION\n\n\tSELECT  2", &rewriter::RewriteOpts { collapse_ws: true, ..Default::default() });
+    let r = rewriter::rewrite(
+        "1   UNION\n\n\tSELECT  2",
+        &rewriter::RewriteOpts {
+            collapse_ws: true,
+            ..Default::default()
+        },
+    );
     assert_eq!(r.sql, "1 UNION SELECT 2");
 }
 
@@ -234,16 +307,27 @@ fn payloads_cover_every_family_for_mysql() {
     let families: std::collections::BTreeSet<String> =
         p.iter().map(|x| format!("{:?}", x.family)).collect();
     for want in ["Boolean", "Error", "Union", "Time", "Stacked", "Inline"] {
-        assert!(families.contains(want), "missing family {} in {:?}", want, families);
+        assert!(
+            families.contains(want),
+            "missing family {} in {:?}",
+            want,
+            families
+        );
     }
-    assert!(p.iter().all(|x| x.template.contains("{v}")), "every payload keeps the value slot");
+    assert!(
+        p.iter().all(|x| x.template.contains("{v}")),
+        "every payload keeps the value slot"
+    );
 }
 
 #[test]
 fn payloads_are_risk_gated() {
     let low = payloads::generate("mssql", 1, 5);
     let high = payloads::generate("mssql", 3, 5);
-    assert!(low.iter().all(|p| p.risk <= 2), "risk 1 must not include stacked queries");
+    assert!(
+        low.iter().all(|p| p.risk <= 2),
+        "risk 1 must not include stacked queries"
+    );
     assert!(high.iter().any(|p| p.family == payloads::Family::Stacked));
     assert!(high.len() > low.len());
 }
@@ -255,23 +339,30 @@ fn payloads_use_dialect_delay_functions() {
     let ms = payloads::generate("mssql", 1, 4);
     assert!(ms.iter().any(|p| p.sql.contains("WAITFOR DELAY '0:0:4'")));
     let ora = payloads::generate("oracle", 1, 4);
-    assert!(ora.iter().any(|p| p.sql.contains("dbms_pipe.receive_message")));
+    assert!(ora
+        .iter()
+        .any(|p| p.sql.contains("dbms_pipe.receive_message")));
     let my = payloads::generate("mysql", 1, 4);
     assert!(my.iter().any(|p| p.sql.contains("SLEEP(4)")));
 }
 
 #[test]
 fn metadata_queries_are_dialect_correct() {
-    assert!(payloads::metadata_query("databases", "mysql", "", "").contains("information_schema.schemata"));
+    assert!(payloads::metadata_query("databases", "mysql", "", "")
+        .contains("information_schema.schemata"));
     assert!(payloads::metadata_query("databases", "postgresql", "", "").contains("pg_database"));
     assert!(payloads::metadata_query("databases", "mssql", "", "").contains("sys.databases"));
     assert!(payloads::metadata_query("tables", "mysql", "shop", "").contains("table_schema='shop'"));
-    assert!(payloads::metadata_query("columns", "sqlite", "", "users").contains("pragma_table_info"));
+    assert!(
+        payloads::metadata_query("columns", "sqlite", "", "users").contains("pragma_table_info")
+    );
 }
 
 #[test]
 fn fingerprint_identifies_common_banners() {
-    let (dbms, ver) = payloads::fingerprint_dbms("You have an error ... MySQL server version 5.7.44-log").unwrap();
+    let (dbms, ver) =
+        payloads::fingerprint_dbms("You have an error ... MySQL server version 5.7.44-log")
+            .unwrap();
     assert_eq!(dbms, "MySQL");
     assert!(ver.starts_with("5.7"), "version = {}", ver);
     let (dbms, _) = payloads::fingerprint_dbms("PostgreSQL 14.2 on x86_64-pc-linux-gnu").unwrap();
@@ -283,7 +374,10 @@ fn fingerprint_identifies_common_banners() {
 fn union_alignment_builds_valid_lists() {
     let n = payloads::union_nulls(3, Some((2, "marker")));
     assert_eq!(n, "NULL,NULL,'marker'");
-    assert_eq!(payloads::order_by_ladder(3), vec!["ORDER BY 1", "ORDER BY 2", "ORDER BY 3"]);
+    assert_eq!(
+        payloads::order_by_ladder(3),
+        vec!["ORDER BY 1", "ORDER BY 2", "ORDER BY 3"]
+    );
 }
 
 // ---------------------------------------------------------------- dialects
@@ -295,7 +389,9 @@ fn every_declared_dialect_has_delay_and_metadata() {
         if *d == "postgres" {
             continue; // alias
         }
-        let has_delay = payloads::generate(d, 2, 3).iter().any(|p| p.family == payloads::Family::Time);
+        let has_delay = payloads::generate(d, 2, 3)
+            .iter()
+            .any(|p| p.family == payloads::Family::Time);
         let has_dbs = !payloads::metadata_query("databases", d, "", "").is_empty();
         let has_tables = !payloads::metadata_query("tables", d, "x", "").is_empty();
         let has_cols = !payloads::metadata_query("columns", d, "x", "t").is_empty();
@@ -307,19 +403,32 @@ fn every_declared_dialect_has_delay_and_metadata() {
             ));
         }
     }
-    assert!(missing.is_empty(), "incomplete dialects:\n{}", missing.join("\n"));
-    assert!(payloads::SUPPORTED_DIALECTS.len() >= 20, "expected a broad dialect set");
+    assert!(
+        missing.is_empty(),
+        "incomplete dialects:\n{}",
+        missing.join("\n")
+    );
+    assert!(
+        payloads::SUPPORTED_DIALECTS.len() >= 20,
+        "expected a broad dialect set"
+    );
 
     // Partial dialects must still be probeable (delay payloads), and must be
     // *declared* partial rather than silently pretending to support everything.
     for d in payloads::PARTIAL_DIALECTS {
         assert!(
-            payloads::generate(d, 2, 3).iter().any(|p| p.family == payloads::Family::Time),
+            payloads::generate(d, 2, 3)
+                .iter()
+                .any(|p| p.family == payloads::Family::Time),
             "partial dialect {} has no delay payload",
             d
         );
         assert!(payloads::dialect_supported(d), "{} should be probed", d);
-        assert!(!payloads::dialect_complete(d), "{} is not fully enumerable", d);
+        assert!(
+            !payloads::dialect_complete(d),
+            "{} is not fully enumerable",
+            d
+        );
         assert!(
             payloads::metadata_query("tables", d, "x", "").is_empty(),
             "{} must not claim table enumeration",
@@ -364,7 +473,9 @@ fn delay_payloads_do_not_leak_across_dialects() {
     for (d, bad) in forbidden {
         for p in payloads::generate(d, 1, 3) {
             assert!(
-                !p.sql.to_ascii_uppercase().contains(&bad.to_ascii_uppercase()),
+                !p.sql
+                    .to_ascii_uppercase()
+                    .contains(&bad.to_ascii_uppercase()),
                 "{} payload contains {}: {}",
                 d,
                 bad,

@@ -152,6 +152,9 @@ void  xk_free(char*);                        /* Rust owns the buffer */
 | Go packages | 71 tests: unit per package; API lifecycle; SOCKS5 against an in-process RFC 1928 server; shell against a fake target whose true/false pages are the *same length* |
 | Detection truth | `internal/golden` replays 6 recorded fixtures (positive + false-positive controls) with no network |
 | End-to-end | `internal/testserver`, a deliberately vulnerable host, asserts all six techniques, the clean-page control, and both ends of `--escalate` |
+| Concurrency | the whole suite runs under `go test -race`; the cgo boundary has its own stress test (16×40 concurrent calls) |
+| Structural invariants | `go run ./scripts/gocheck`: dialect parity, API os-gate, undo pairing, credential logging, gitignore hygiene |
+| Release | `scripts/verify-release.sh` compares `dist/` with what `install.sh` downloads |
 | Performance | `bench/` (Go+FFI) and `kernel/tests/perf.rs` (native) |
 
 ## Command execution (`kernel/src/os.rs` + `internal/osx`)

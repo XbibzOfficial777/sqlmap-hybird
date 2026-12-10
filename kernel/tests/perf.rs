@@ -26,10 +26,15 @@ fn ns_per(iters: usize, f: impl Fn()) -> f64 {
 
 #[test]
 fn perf_report() {
-    let chain: Vec<String> = ["space2comment", "randomcase", "apostrophemask", "charencode"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let chain: Vec<String> = [
+        "space2comment",
+        "randomcase",
+        "apostrophemask",
+        "charencode",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     let rules = tamper::native_rules();
 
     // --- tamper chain: 4 rules x 6 payloads per pass
@@ -40,7 +45,10 @@ fn perf_report() {
         }
     });
     println!("tamper chain  : {:8.1} ns/op   ({} ops/pass)", ns, per_pass);
-    println!("                ({:.2} ms per 20k ops)", ns * 20_000.0 / 1e6);
+    println!(
+        "                ({:.2} ms per 20k ops)",
+        ns * 20_000.0 / 1e6
+    );
 
     // --- single native rule over a payload
     let rule = rules.iter().find(|r| r.name == "space2comment").unwrap();
@@ -60,7 +68,9 @@ fn perf_report() {
     let resp = waf::Resp {
         url: "https://x.test/".into(),
         status: 403,
-        headers: [("Server".to_string(), "cloudflare".to_string())].into_iter().collect(),
+        headers: [("Server".to_string(), "cloudflare".to_string())]
+            .into_iter()
+            .collect(),
         body,
     };
     let ns_waf = ns_per(2000, || {
@@ -72,7 +82,13 @@ fn perf_report() {
 
     // --- parameter ranking over 2000 URLs
     let urls: Vec<String> = (0..2000)
-        .map(|i| format!("https://shop.example.com/product.php?id={}&cat={}&utm_source=fb", i, i % 7))
+        .map(|i| {
+            format!(
+                "https://shop.example.com/product.php?id={}&cat={}&utm_source=fb",
+                i,
+                i % 7
+            )
+        })
         .collect();
     let ns_p = ns_per(2000, || {
         let mut seen = std::collections::BTreeSet::new();
@@ -89,8 +105,22 @@ fn perf_report() {
         .iter()
         .flat_map(|t| {
             [
-                probe::ProbeResult { tag: format!("{}:true", t), status: 200, len: 4200, body_hash: 1, elapsed_ms: 12.0, error: None },
-                probe::ProbeResult { tag: format!("{}:false", t), status: 200, len: 1200, body_hash: 2, elapsed_ms: 11.0, error: None },
+                probe::ProbeResult {
+                    tag: format!("{}:true", t),
+                    status: 200,
+                    len: 4200,
+                    body_hash: 1,
+                    elapsed_ms: 12.0,
+                    error: None,
+                },
+                probe::ProbeResult {
+                    tag: format!("{}:false", t),
+                    status: 200,
+                    len: 1200,
+                    body_hash: 2,
+                    elapsed_ms: 11.0,
+                    error: None,
+                },
             ]
         })
         .collect();
@@ -102,6 +132,10 @@ fn param_split(u: &str) -> Option<(String, String, String, String)> {
     let parsed = url::Url::parse(u).ok()?;
     let host = parsed.host_str()?.to_string();
     let path = parsed.path().to_string();
-    let kv: String = parsed.query_pairs().map(|(k, _)| k.to_string()).collect::<Vec<_>>().join("&");
+    let kv: String = parsed
+        .query_pairs()
+        .map(|(k, _)| k.to_string())
+        .collect::<Vec<_>>()
+        .join("&");
     Some((host, path, parsed.scheme().to_string(), kv))
 }

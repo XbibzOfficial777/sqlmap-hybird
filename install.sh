@@ -9,7 +9,7 @@
 # otherwise it builds from source (needs Go + Rust, which it can install).
 set -euo pipefail
 
-VERSION="${XQLMAP_VERSION:-3.1.0}"
+VERSION="${XQLMAP_VERSION:-3.1.0}"   # overridden by scripts/release.sh with the tag
 REPO="${XQLMAP_REPO:-xqlmap/xqlmap}"
 PREFIX="${PREFIX:-$HOME/.local}"
 BINDIR="$PREFIX/bin"
@@ -187,7 +187,9 @@ build_from_source() {
     cp kernel/target/release/libxqlmap_kernel.a "internal/kernel/native/${GOOS}/${GOARCH}/" 2>/dev/null || true
     cp kernel/target/release/libxqlmap_kernel.a internal/kernel/native/linux/amd64/ 2>/dev/null || true
     say "compiling Go orchestrator"
-    CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o "$BINDIR/xqlmap" ./cmd/xqlmap
+    CGO_ENABLED=1 go build -trimpath \
+      -ldflags "-s -w -X github.com/xqlmap/xqlmap/internal/cli.Version=${VERSION} -X github.com/xqlmap/xqlmap/internal/cli.BuildInfo=from-source" \
+      -o "$BINDIR/xqlmap" ./cmd/xqlmap
   )
   ok "built $BINDIR/xqlmap"
 }

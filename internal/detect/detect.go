@@ -55,6 +55,9 @@ type Engine struct {
 
 	mu       sync.Mutex
 	findings []Finding
+	// targets that never answered; a run where all of them failed is an error,
+	// not a clean result
+	unreached []string
 
 	// dialect + payload grammar (populated lazily once the DBMS is known)
 	dbms     string
@@ -201,6 +204,9 @@ func (e *Engine) Scan(ctx context.Context, t *target.Target) {
 	base, ok := e.baseline(ctx, t)
 	if !ok {
 		e.Log.Warnf("target unreachable, skipping: %s", t.URL())
+		e.mu.Lock()
+		e.unreached = append(e.unreached, t.URL())
+		e.mu.Unlock()
 		return
 	}
 	tol := 24
@@ -260,6 +266,15 @@ func (e *Engine) Scan(ctx context.Context, t *target.Target) {
 		}()
 	}
 	wg.Wait()
+}
+
+// Unreached returns the targets that could not be contacted.
+func (e *Engine) Unreached() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]string, len(e.unreached))
+	copy(out, e.unreached)
+	return out
 }
 
 func (e *Engine) found(t *target.Target, p target.Point) bool {

@@ -25,25 +25,82 @@ pub struct Candidate {
 
 /// Parameters that historically map to DB-backed lookups.
 const HIGH: &[&str] = &[
-    "id", "pid", "uid", "gid", "nid", "sid", "cid", "tid", "rid", "fid", "aid", "bid", "did", "eid", "oid",
-    "item", "itemid", "product", "productid", "cat", "catid", "category", "news", "newsid", "article", "articleid",
-    "file", "filename", "doc", "document", "report", "invoice", "order", "orderid", "user", "userid",
-    "member", "profile", "account", "acc", "record",
+    "id",
+    "pid",
+    "uid",
+    "gid",
+    "nid",
+    "sid",
+    "cid",
+    "tid",
+    "rid",
+    "fid",
+    "aid",
+    "bid",
+    "did",
+    "eid",
+    "oid",
+    "item",
+    "itemid",
+    "product",
+    "productid",
+    "cat",
+    "catid",
+    "category",
+    "news",
+    "newsid",
+    "article",
+    "articleid",
+    "file",
+    "filename",
+    "doc",
+    "document",
+    "report",
+    "invoice",
+    "order",
+    "orderid",
+    "user",
+    "userid",
+    "member",
+    "profile",
+    "account",
+    "acc",
+    "record",
 ];
 const MEDIUM: &[&str] = &[
-    "search", "q", "query", "keyword", "keywords", "term", "filter", "sort", "orderby", "column", "field",
-    "table", "type", "mode", "action", "do", "op", "lang", "locale", "redirect", "url", "next", "return", "callback",
-    "json", "format", "input", "data", "value", "val", "name", "title", "date", "from", "to", "start", "end", "limit", "offset",
-    "page", "pageid", "view", "detail", "num", "no", "row", "ref", "key", "code", "s",
+    "search", "q", "query", "keyword", "keywords", "term", "filter", "sort", "orderby", "column",
+    "field", "table", "type", "mode", "action", "do", "op", "lang", "locale", "redirect", "url",
+    "next", "return", "callback", "json", "format", "input", "data", "value", "val", "name",
+    "title", "date", "from", "to", "start", "end", "limit", "offset", "page", "pageid", "view",
+    "detail", "num", "no", "row", "ref", "key", "code", "s",
 ];
 /// Trackers and static assets: never worth a request.
 const JUNK_PARAMS: &[&str] = &[
-    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "gclid", "msclkid", "yclid",
-    "_ga", "_gl", "ref_src", "mc_cid", "mc_eid", "igshid", "vero_id", "wickedid", "oly_enc_id", "oly_anon_id", "s_kwcid",
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "fbclid",
+    "gclid",
+    "msclkid",
+    "yclid",
+    "_ga",
+    "_gl",
+    "ref_src",
+    "mc_cid",
+    "mc_eid",
+    "igshid",
+    "vero_id",
+    "wickedid",
+    "oly_enc_id",
+    "oly_anon_id",
+    "s_kwcid",
 ];
 const STATIC_EXT: &[&str] = &[
-".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".eot", ".map",
-".mp4", ".webm", ".pdf", ".zip", ".gz", ".rar", ".7z", ".exe", ".dmg", ".apk", ".iso",
+    ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf",
+    ".eot", ".map", ".mp4", ".webm", ".pdf", ".zip", ".gz", ".rar", ".7z", ".exe", ".dmg", ".apk",
+    ".iso",
 ];
 
 fn classify(param: &str) -> (u8, Option<String>) {
@@ -119,7 +176,10 @@ pub unsafe extern "C" fn xk_param_discover(input: *const c_char) -> *mut c_char 
 
     for raw in &i.urls {
         let lower = raw.to_ascii_lowercase();
-        if STATIC_EXT.iter().any(|e| lower.split('?').next().unwrap_or("").ends_with(e)) {
+        if STATIC_EXT
+            .iter()
+            .any(|e| lower.split('?').next().unwrap_or("").ends_with(e))
+        {
             skipped_static += 1;
             continue;
         }
@@ -133,7 +193,12 @@ pub unsafe extern "C" fn xk_param_discover(input: *const c_char) -> *mut c_char 
         if kv.is_empty() {
             continue;
         }
-        let shape = format!("{}{}?{}", host, path, kv.keys().cloned().collect::<Vec<_>>().join("&"));
+        let shape = format!(
+            "{}{}?{}",
+            host,
+            path,
+            kv.keys().cloned().collect::<Vec<_>>().join("&")
+        );
         if i.dedupe_shape && !seen_shape.insert(shape) {
             dup += 1;
             continue;
@@ -192,7 +257,12 @@ pub unsafe extern "C" fn xk_param_discover(input: *const c_char) -> *mut c_char 
     }
 
     // Highest score first, then shallowest path (cheaper to exercise).
-    cands.sort_by(|a, b| b.score.cmp(&a.score).then(a.path.len().cmp(&b.path.len())).then(a.url.cmp(&b.url)));
+    cands.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then(a.path.len().cmp(&b.path.len()))
+            .then(a.url.cmp(&b.url))
+    });
     let total = cands.len();
     cands.truncate(max);
     let stats = json!({
@@ -206,7 +276,9 @@ fn urlencode(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => o.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                o.push(b as char)
+            }
             _ => o.push_str(&format!("%{:02X}", b)),
         }
     }

@@ -5,9 +5,17 @@ use xqlmap_kernel::tamper;
 
 #[test]
 fn tamper_chain_applies_in_order() {
-    let out = tamper::apply_chain("1 UNION SELECT 1,2", &["space2comment".into(), "randomcase".into()]).unwrap();
+    let out = tamper::apply_chain(
+        "1 UNION SELECT 1,2",
+        &["space2comment".into(), "randomcase".into()],
+    )
+    .unwrap();
     assert!(out.contains("/**/"), "space2comment missing: {}", out);
-    assert!(out.contains("UnIoN") || out.contains("/**/UnIoN"), "randomcase missing: {}", out);
+    assert!(
+        out.contains("UnIoN") || out.contains("/**/UnIoN"),
+        "randomcase missing: {}",
+        out
+    );
 }
 
 #[test]
@@ -142,7 +150,10 @@ fn probe_verdict_flags_length_differential() {
         .iter()
         .find(|x| x["tag"] == "numeric")
         .unwrap();
-    assert_eq!(numeric["injectable"], false, "stable page must not be injectable");
+    assert_eq!(
+        numeric["injectable"], false,
+        "stable page must not be injectable"
+    );
 }
 
 #[test]
@@ -158,17 +169,22 @@ fn diff_similarity_works() {
 fn time_oracle_separates_real_delay_from_noise() {
     let jitter = vec![101.0, 99.0, 102.0, 98.0, 100.0];
     let delayed = vec![5100.0, 5080.0, 5120.0, 5090.0, 5110.0];
-    let json = serde_json::json!({"baseline":jitter,"delayed":delayed,"expected_delay_ms":5000.0}).to_string();
+    let json = serde_json::json!({"baseline":jitter,"delayed":delayed,"expected_delay_ms":5000.0})
+        .to_string();
     let out = unsafe { cstr_call(xqlmap_kernel::blind::xk_time_oracle, &json) };
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["injectable"], true);
     assert!(v["t"].as_f64().unwrap() > 100.0);
 
     let noisy = vec![105.0, 95.0, 110.0, 90.0, 100.0];
-    let json = serde_json::json!({"baseline":jitter,"delayed":noisy,"expected_delay_ms":5000.0}).to_string();
+    let json = serde_json::json!({"baseline":jitter,"delayed":noisy,"expected_delay_ms":5000.0})
+        .to_string();
     let out = unsafe { cstr_call(xqlmap_kernel::blind::xk_time_oracle, &json) };
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["injectable"], false, "noise must not be called injectable");
+    assert_eq!(
+        v["injectable"], false,
+        "noise must not be called injectable"
+    );
 }
 
 #[test]
@@ -178,7 +194,9 @@ fn probe_matrix_is_well_formed() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     let b = v["boundaries"].as_array().unwrap();
     assert!(b.len() >= 5);
-    assert!(b.iter().any(|x| x["value_true"].as_str().unwrap().contains("AND 1=1")));
+    assert!(b
+        .iter()
+        .any(|x| x["value_true"].as_str().unwrap().contains("AND 1=1")));
 }
 
 #[test]
@@ -213,5 +231,7 @@ fn ffi_roundtrip_through_raw_pointers() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     let rules = v["rules"].as_array().unwrap();
     assert!(rules.len() > 30, "expected the native tamper set");
-    assert!(rules.iter().all(|r| r["name"].is_string() && r["strength"].is_number()));
+    assert!(rules
+        .iter()
+        .all(|r| r["name"].is_string() && r["strength"].is_number()));
 }

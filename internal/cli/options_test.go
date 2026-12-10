@@ -108,3 +108,50 @@ func TestPositionalTargets(t *testing.T) {
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
+
+// The acknowledgement invariant is enforced in one place, so no combination of
+// flags can reach the os-engine without it.
+func TestCommandExecutionRequiresAcknowledgementInBatch(t *testing.T) {
+	if _, err := Parse([]string{"-u", "http://t/?id=1", "--batch", "--os-cmd=id"}); err == nil {
+		t.Fatal("--batch + --os-cmd without --i-am-authorized was accepted")
+	}
+	if _, err := Parse([]string{"-u", "http://t/?id=1", "--batch", "--os-shell"}); err == nil {
+		t.Fatal("--batch + --os-shell without --i-am-authorized was accepted")
+	}
+	o, err := Parse([]string{"-u", "http://t/?id=1", "--batch", "--os-cmd=id", "--i-am-authorized"})
+	if err != nil || !o.Authorized {
+		t.Fatalf("the acknowledged form must parse: %v", err)
+	}
+	// a dry run sends nothing, so it needs no acknowledgement
+	if _, err := Parse([]string{"-u", "http://t/?id=1", "--batch", "--os-cmd=id", "--dry-run-os"}); err != nil {
+		t.Fatalf("--dry-run-os must not require an acknowledgement: %v", err)
+	}
+}
+
+// --auto is a convenience mode: it must not turn on command execution.
+func TestAutoDoesNotEnableCommandExecution(t *testing.T) {
+	o, err := Parse([]string{"-u", "http://t/?id=1", "--auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.OSCmd != "" || o.OSShell || o.Authorized {
+		t.Fatalf("--auto enabled command execution: %+v", o)
+	}
+	if !o.Auto || !o.Batch || o.Level < 2 {
+		t.Fatalf("--auto should still enable the full pipeline: %+v", o)
+	}
+}
+
+// --os-channel must reject anything that is not a known channel.
+func TestOSChannelValidation(t *testing.T) {
+	if _, err := Parse([]string{"-u", "http://t/?id=1", "--os-channel=smtp"}); err == nil {
+		t.Fatal("unknown channel accepted")
+	}
+	o, err := Parse([]string{"-u", "http://t/?id=1", "--os-channel=WEB", "--os-path=/tmp/x.php"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.OSChannel != "web" || o.OSPath != "/tmp/x.php" {
+		t.Fatalf("channel not normalised: %+v", o)
+	}
+}

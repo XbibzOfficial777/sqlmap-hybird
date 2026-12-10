@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -23,15 +24,48 @@ import (
 )
 
 func main() {
+	// A second Ctrl-C must not tear the process down mid-cleanup: the
+	// command-execution path undoes its changes on the way out, and killing it
+	// abruptly could leave a UDF or a web shell behind. The first signal
+	// cancels the context (so cleanup runs); the second one is ignored, and a
+	// third is an explicit "I mean it".
+	installSignalPolicy()
 	os.Exit(run(os.Args[1:]))
 }
+
+var sigCount atomic.Int32
+
+func installSignalPolicy() {
+	ch := make(chan os.Signal, 4)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		for range ch {
+			n := sigCount.Add(1)
+			switch {
+			case n == 1:
+				fmt.Fprintf(os.Stderr,
+					"\ninterrupt: finishing up (safe shutdown, undoing any changes). "+
+						"Send Ctrl-C twice more to force quit.\n")
+				if f := interruptHook; f != nil {
+					f()
+				}
+			case n >= 3:
+				fmt.Fprintln(os.Stderr, "forced quit")
+				os.Exit(130)
+			}
+		}
+	}()
+}
+
+// interruptHook lets the active run cancel its own context on the first signal.
+var interruptHook func()
 
 func run(argv []string) int {
 	opts, err := cli.Parse(argv)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "xqlmap: %v\n\n", err)
 		fmt.Fprint(os.Stderr, cli.Help())
-		return 2
+		return exitUsage
 	}
 	if opts.ShowHelp {
 		fmt.Print(cli.Help())
@@ -44,7 +78,8 @@ func run(argv []string) int {
 		}
 	}
 	if opts.ShowVersion {
-		fmt.Printf("xqlmap %s (kernel %s, %s/%s)\n", cli.Version, kver, runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("xqlmap %s (kernel %s, %s/%s, build %s)\n",
+			cli.Version, kver, runtime.GOOS, runtime.GOARCH, cli.BuildInfo)
 		return 0
 	}
 
@@ -71,8 +106,9 @@ func run(argv []string) int {
 		log.Banner(cli.Version, kver)
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	interruptHook = cancel
 
 	sess, err := session.Open(opts.SessionFile)
 	if err != nil {
@@ -91,39 +127,67 @@ func run(argv []string) int {
 	runner, err := scan.New(opts, log)
 	if err != nil {
 		log.Critf("%v", err)
-		return 1
+		return exitRuntime
 	}
 	start := time.Now()
 	rep, err := runner.Run(ctx, scan.NewSessionID())
 	if err != nil {
 		log.Critf("%v", err)
-		return 1
+		return exitRuntime
 	}
 
 	if opts.JSON {
 		b, _ := json.MarshalIndent(rep, "", "  ")
 		fmt.Println(string(b))
-		return 0
+	} else {
+		printSummary(log, rep, time.Since(start))
 	}
-	printSummary(log, rep, time.Since(start))
-	return 0
+	if len(rep.Findings) == 0 && len(rep.Unreached) > 0 && len(rep.Unreached) >= len(rep.Targets) {
+		// Nothing answered: this is not "the target is clean".
+		log.Critf("every target was unreachable (%d); treating this as a runtime failure", len(rep.Unreached))
+		return exitRuntime
+	}
+	if len(rep.Findings) > 0 {
+		// A confirmed injection is a meaningful result for a pipeline, so it
+		// gets its own code: `xqlmap ... || fail_the_build` works without
+		// parsing output. --no-fail-on-findings restores exit 0.
+		if opts.NoFailOnFindings {
+			return exitOK
+		}
+		return exitFound
+	}
+	return exitOK
 }
+
+// Exit codes promised by the README and relied on by CI:
+//
+//	0  ran fine, nothing injectable
+//	1  ran fine, at least one injection confirmed
+//	2  bad usage (argument parsing)
+//	3  runtime failure (unreachable target, kernel missing, cancelled)
+const (
+	exitOK      = 0
+	exitFound   = 1
+	exitUsage   = 2
+	exitRuntime = 3
+)
 
 // doServe runs the REST API (sqlmapapi.py equivalent).
 func doServe(l *logx.Logger, o *cli.Options) int {
 	if !strings.Contains(o.Serve, ":") {
 		l.Critf("--server needs host:port, e.g. 127.0.0.1:8775")
-		return 2
+		return exitUsage
 	}
 	if o.APIKey == "" && !strings.HasPrefix(o.Serve, "127.") && !strings.HasPrefix(o.Serve, "localhost") {
 		l.Warnf("API bound to a non-loopback address without --api-key: anyone on the network can drive it")
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	interruptHook = cancel
 	srv := api.New(o.APIKey, o.APITasks, l)
 	if err := srv.Serve(ctx, o.Serve); err != nil {
 		l.Critf("api: %v", err)
-		return 1
+		return exitRuntime
 	}
 	l.Infof("api stopped")
 	return 0

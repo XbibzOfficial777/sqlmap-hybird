@@ -42,12 +42,20 @@ host_triple() {
   esac
 }
 
+# Linux uses the *gnu* triple, not musl: cgo links the archive with the system
+# linker, and a musl-built archive cannot be linked against glibc objects. The
+# previous list shipped musl, so every Linux release either failed to link or
+# silently produced a binary nobody had tested.
+#
+# Windows GNU is the only cross-linkable Windows triple on Linux runners
+# (gnullvm needs a full LLVM lld setup); android needs the NDK and is therefore
+# not part of the portable release matrix.
 ALL_TRIPLES=(
-  x86_64-unknown-linux-musl
-  aarch64-unknown-linux-musl
-  aarch64-linux-android
+  x86_64-unknown-linux-gnu
+  aarch64-unknown-linux-gnu
   x86_64-apple-darwin
   aarch64-apple-darwin
+  x86_64-pc-windows-gnu
 )
 
 if [[ "${1:-}" == "all" ]]; then
@@ -76,9 +84,13 @@ for triple in $TRIPLES; do
       continue
     }
   fi
-  # musl targets want a static CRT; android needs the NDK linker.
+  # musl targets want a static CRT (kept for anyone who asks for them by name).
   if [[ "$triple" == *musl* ]]; then
     export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+  fi
+  # the mingw linker must be reachable for windows-gnu
+  if [[ "$triple" == *windows-gnu* ]] && ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
+    echo "    warning: x86_64-w64-mingw32-gcc not found; the go link step will fail" >&2
   fi
   if ! (cd "$KERNEL" && cargo build --release --target "$triple"); then
     echo "    skip $triple (build failed — cross toolchain missing?)" >&2

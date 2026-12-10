@@ -33,12 +33,70 @@ impl Rng {
 }
 
 const FRAGMENTS: &[&str] = &[
-    "SELECT", "FROM", "WHERE", "UNION", "ALL", "AND", "OR", "NOT", "ORDER", "BY", "LIMIT",
-    "GROUP", "HAVING", "INSERT", "UPDATE", "DELETE", "DROP", "EXEC", "WAITFOR", "SLEEP",
-    "1", "0", "42", "-1", "3.14", "1e5", "0x41", "'text'", "''", "'it''s'", "\"dq\"", "`bt`",
-    "[br]", "N'nat'", "E'esc\\'x'", "$t$dollar$t$", "/*c*/", "/*!50000x*/", "--line\n", "#hash\n",
-    "(", ")", ",", ";", "=", "<>", "!=", "<=", ">=", "||", "::", "+", "-", "*", "/", "%",
-    "?", ":name", "%s", "a", "b.id", "count(*)", "@var", " ",
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "UNION",
+    "ALL",
+    "AND",
+    "OR",
+    "NOT",
+    "ORDER",
+    "BY",
+    "LIMIT",
+    "GROUP",
+    "HAVING",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "DROP",
+    "EXEC",
+    "WAITFOR",
+    "SLEEP",
+    "1",
+    "0",
+    "42",
+    "-1",
+    "3.14",
+    "1e5",
+    "0x41",
+    "'text'",
+    "''",
+    "'it''s'",
+    "\"dq\"",
+    "`bt`",
+    "[br]",
+    "N'nat'",
+    "E'esc\\'x'",
+    "$t$dollar$t$",
+    "/*c*/",
+    "/*!50000x*/",
+    "--line\n",
+    "#hash\n",
+    "(",
+    ")",
+    ",",
+    ";",
+    "=",
+    "<>",
+    "!=",
+    "<=",
+    ">=",
+    "||",
+    "::",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "?",
+    ":name",
+    "%s",
+    "a",
+    "b.id",
+    "count(*)",
+    "@var",
+    " ",
 ];
 
 fn random_sql(rng: &mut Rng) -> String {
@@ -74,18 +132,42 @@ fn random_bytes(rng: &mut Rng) -> String {
 fn p1_no_panics_on_random_input() {
     let mut rng = Rng(0xC0FFEE_1234);
     for i in 0..3000 {
-        let sql = if i % 2 == 0 { random_sql(&mut rng) } else { random_bytes(&mut rng) };
+        let sql = if i % 2 == 0 {
+            random_sql(&mut rng)
+        } else {
+            random_bytes(&mut rng)
+        };
         // Each of these must return, not panic.
         let toks = lexer::lex(&sql);
-        assert!(toks.last().map(|t| t.kind == lexer::Kind::Eof).unwrap_or(false), "lexer must terminate with Eof: {:?}", sql);
+        assert!(
+            toks.last()
+                .map(|t| t.kind == lexer::Kind::Eof)
+                .unwrap_or(false),
+            "lexer must terminate with Eof: {:?}",
+            sql
+        );
         let _ = lexer::normalize(&sql);
         let _ = parser::parse(&sql);
         for opts in [
             rewriter::RewriteOpts::default(),
-            rewriter::RewriteOpts { comment_spaces: true, ..Default::default() },
-            rewriter::RewriteOpts { versioned_comments: true, ..Default::default() },
-            rewriter::RewriteOpts { hex_strings: true, collapse_ws: true, ..Default::default() },
-            rewriter::RewriteOpts { split_strings: true, keyword_case: "random".into(), ..Default::default() },
+            rewriter::RewriteOpts {
+                comment_spaces: true,
+                ..Default::default()
+            },
+            rewriter::RewriteOpts {
+                versioned_comments: true,
+                ..Default::default()
+            },
+            rewriter::RewriteOpts {
+                hex_strings: true,
+                collapse_ws: true,
+                ..Default::default()
+            },
+            rewriter::RewriteOpts {
+                split_strings: true,
+                keyword_case: "random".into(),
+                ..Default::default()
+            },
         ] {
             let _ = rewriter::rewrite(&sql, &opts);
         }
@@ -100,10 +182,22 @@ fn p2_literals_are_never_corrupted() {
         let inner = format!("a b SELECT c -- d /**/ e {}", rng.below(1000));
         let sql = format!("SELECT '{}' FROM t WHERE x=1 AND y='{}'", inner, inner);
         for opts in [
-            rewriter::RewriteOpts { comment_spaces: true, ..Default::default() },
-            rewriter::RewriteOpts { keyword_case: "upper".into(), ..Default::default() },
-            rewriter::RewriteOpts { versioned_comments: true, ..Default::default() },
-            rewriter::RewriteOpts { strip_comments: true, ..Default::default() },
+            rewriter::RewriteOpts {
+                comment_spaces: true,
+                ..Default::default()
+            },
+            rewriter::RewriteOpts {
+                keyword_case: "upper".into(),
+                ..Default::default()
+            },
+            rewriter::RewriteOpts {
+                versioned_comments: true,
+                ..Default::default()
+            },
+            rewriter::RewriteOpts {
+                strip_comments: true,
+                ..Default::default()
+            },
         ] {
             let r = rewriter::rewrite(&sql, &opts);
             assert!(
@@ -122,8 +216,22 @@ fn p3_normalisation_is_idempotent() {
     let mut rng = Rng(0x5EED);
     for _ in 0..500 {
         let sql = random_sql(&mut rng);
-        let once = rewriter::rewrite(&sql, &rewriter::RewriteOpts { collapse_ws: true, ..Default::default() }).sql;
-        let twice = rewriter::rewrite(&once, &rewriter::RewriteOpts { collapse_ws: true, ..Default::default() }).sql;
+        let once = rewriter::rewrite(
+            &sql,
+            &rewriter::RewriteOpts {
+                collapse_ws: true,
+                ..Default::default()
+            },
+        )
+        .sql;
+        let twice = rewriter::rewrite(
+            &once,
+            &rewriter::RewriteOpts {
+                collapse_ws: true,
+                ..Default::default()
+            },
+        )
+        .sql;
         assert_eq!(once, twice, "collapse is not idempotent for {:?}", sql);
     }
 }
@@ -136,7 +244,12 @@ fn p4_generated_payloads_relex_cleanly() {
             // value placeholder is filled in.
             let concrete = p.sql.replace("{v}", "1").replace("{n}", "NULL,NULL");
             let toks = lexer::lex(&concrete);
-            assert!(toks.len() > 2, "{} payload lexed to nothing: {}", d, concrete);
+            assert!(
+                toks.len() > 2,
+                "{} payload lexed to nothing: {}",
+                d,
+                concrete
+            );
             // No unterminated quotes: the final token must be Eof, not a stray Str.
             assert_eq!(toks.last().unwrap().kind, lexer::Kind::Eof);
         }
@@ -168,7 +281,12 @@ fn p6_dialect_normalisation_is_total() {
         let a = payloads::normalize_dialect(&s);
         let b = payloads::normalize_dialect(&a);
         assert_eq!(a, b, "normalisation is not stable for {:?}", s);
-        assert!(!a.contains(' '), "normalised key still has spaces: {:?} -> {:?}", s, a);
+        assert!(
+            !a.contains(' '),
+            "normalised key still has spaces: {:?} -> {:?}",
+            s,
+            a
+        );
         // and it never panics on the query builders
         let _ = payloads::metadata_query("tables", &s, "sc", "tb");
         let _ = payloads::generate(&s, 3, 2);
@@ -180,7 +298,11 @@ fn deep_nesting_does_not_blow_the_stack() {
     // A hostile target can reflect a deeply nested WHERE back into a query we
     // parse. This must not overflow the stack.
     for depth in [50usize, 200, 800] {
-        let sql = format!("SELECT 1 FROM t WHERE {}1=1{}", "(".repeat(depth), ")".repeat(depth));
+        let sql = format!(
+            "SELECT 1 FROM t WHERE {}1=1{}",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        );
         let _ = parser::parse(&sql);
         let _ = lexer::normalize(&sql);
     }
@@ -190,9 +312,20 @@ fn deep_nesting_does_not_blow_the_stack() {
 fn giant_literal_is_handled() {
     let big = format!("SELECT '{}' FROM t", "a".repeat(200_000));
     let toks = lexer::lex(&big);
-    assert!(toks.iter().any(|t| t.kind == lexer::Kind::Str && t.text.len() > 199_000));
-    let r = rewriter::rewrite(&big, &rewriter::RewriteOpts { comment_spaces: true, ..Default::default() });
-    assert!(r.sql.contains(&"a".repeat(1000)), "big literal was truncated/mangled");
+    assert!(toks
+        .iter()
+        .any(|t| t.kind == lexer::Kind::Str && t.text.len() > 199_000));
+    let r = rewriter::rewrite(
+        &big,
+        &rewriter::RewriteOpts {
+            comment_spaces: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        r.sql.contains(&"a".repeat(1000)),
+        "big literal was truncated/mangled"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -229,6 +362,11 @@ fn p7_extraction_alphabet_ascends() {
                 lo = mid + 1;
             }
         }
-        assert_eq!(a.get(lo).copied(), Some(want), "bisection lost {:?}", want as char);
+        assert_eq!(
+            a.get(lo).copied(),
+            Some(want),
+            "bisection lost {:?}",
+            want as char
+        );
     }
 }

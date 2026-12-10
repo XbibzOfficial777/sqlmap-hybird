@@ -17,20 +17,58 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Expr {
-    Literal { value: String, lit_type: String },
-    Column { name: String },
+    Literal {
+        value: String,
+        lit_type: String,
+    },
+    Column {
+        name: String,
+    },
     Star,
-    Func { name: String, args: Vec<Expr> },
-    Binary { op: String, left: Box<Expr>, right: Box<Expr> },
-    Unary { op: String, expr: Box<Expr> },
-    Paren { expr: Box<Expr> },
-    Between { expr: Box<Expr>, low: Box<Expr>, high: Box<Expr> },
-    In { expr: Box<Expr>, list: Vec<Expr>, negated: bool },
-    IsNull { expr: Box<Expr>, negated: bool },
-    Like { expr: Box<Expr>, pattern: Box<Expr>, negated: bool },
-    Case { args: Vec<Expr> },
-    Subquery { sql: String },
-    Raw { text: String },
+    Func {
+        name: String,
+        args: Vec<Expr>,
+    },
+    Binary {
+        op: String,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Unary {
+        op: String,
+        expr: Box<Expr>,
+    },
+    Paren {
+        expr: Box<Expr>,
+    },
+    Between {
+        expr: Box<Expr>,
+        low: Box<Expr>,
+        high: Box<Expr>,
+    },
+    In {
+        expr: Box<Expr>,
+        list: Vec<Expr>,
+        negated: bool,
+    },
+    IsNull {
+        expr: Box<Expr>,
+        negated: bool,
+    },
+    Like {
+        expr: Box<Expr>,
+        pattern: Box<Expr>,
+        negated: bool,
+    },
+    Case {
+        args: Vec<Expr>,
+    },
+    Subquery {
+        sql: String,
+    },
+    Raw {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,7 +118,10 @@ pub struct Parser {
 
 /// Parse one statement. Returns a descriptive error for unsupported input.
 pub fn parse(sql: &str) -> Result<Statement, String> {
-    let toks: Vec<Token> = lex(sql).into_iter().filter(|t| t.kind != Kind::Whitespace && t.kind != Kind::Comment).collect();
+    let toks: Vec<Token> = lex(sql)
+        .into_iter()
+        .filter(|t| t.kind != Kind::Whitespace && t.kind != Kind::Comment)
+        .collect();
     if toks.is_empty() || toks[0].kind == Kind::Eof {
         return Err("empty statement".into());
     }
@@ -91,10 +132,14 @@ pub fn parse(sql: &str) -> Result<Statement, String> {
 
 impl Parser {
     fn peek(&self) -> &Token {
-        self.toks.get(self.pos).unwrap_or_else(|| self.toks.last().unwrap())
+        self.toks
+            .get(self.pos)
+            .unwrap_or_else(|| self.toks.last().unwrap())
     }
     fn peek_at(&self, n: usize) -> &Token {
-        self.toks.get(self.pos + n).unwrap_or_else(|| self.toks.last().unwrap())
+        self.toks
+            .get(self.pos + n)
+            .unwrap_or_else(|| self.toks.last().unwrap())
     }
     fn bump(&mut self) -> Token {
         let t = self.peek().clone();
@@ -139,7 +184,19 @@ impl Parser {
         }
         // INSERT/UPDATE/DELETE/etc: capture the head keyword, keep the raw text
         let head = self.peek().upper();
-        if !matches!(head.as_str(), "INSERT" | "UPDATE" | "DELETE" | "DROP" | "CREATE" | "ALTER" | "EXEC" | "EXECUTE" | "DECLARE" | "PRAGMA") {
+        if !matches!(
+            head.as_str(),
+            "INSERT"
+                | "UPDATE"
+                | "DELETE"
+                | "DROP"
+                | "CREATE"
+                | "ALTER"
+                | "EXEC"
+                | "EXECUTE"
+                | "DECLARE"
+                | "PRAGMA"
+        ) {
             return Err(format!("unsupported statement start: {}", self.peek().text));
         }
         let sql: String = self.toks.iter().map(|t| t.text.clone()).collect();
@@ -175,7 +232,11 @@ impl Parser {
                 if self.at_end() {
                     break;
                 }
-                let join = if self.is_kw("LEFT") || self.is_kw("RIGHT") || self.is_kw("INNER") || self.is_kw("OUTER") {
+                let join = if self.is_kw("LEFT")
+                    || self.is_kw("RIGHT")
+                    || self.is_kw("INNER")
+                    || self.is_kw("OUTER")
+                {
                     let mut j = self.bump().upper();
                     if self.is_kw("OUTER") || self.is_kw("JOIN") {
                         j.push(' ');
@@ -185,7 +246,10 @@ impl Parser {
                 } else {
                     None
                 };
-                if !(self.peek().kind == Kind::Ident || self.peek().kind == Kind::QuotedIdent || self.is_kw("INFORMATION_SCHEMA")) {
+                if !(self.peek().kind == Kind::Ident
+                    || self.peek().kind == Kind::QuotedIdent
+                    || self.is_kw("INFORMATION_SCHEMA"))
+                {
                     break;
                 }
                 let mut name = self.bump().text;
@@ -201,12 +265,20 @@ impl Parser {
                 } else {
                     None
                 };
-                sel.from.push(TableRef { name, alias, join: join.clone() });
+                sel.from.push(TableRef {
+                    name,
+                    alias,
+                    join: join.clone(),
+                });
                 if self.is_punct(",") {
                     self.bump();
                     continue;
                 }
-                if !(self.is_kw("JOIN") || self.is_kw("LEFT") || self.is_kw("RIGHT") || self.is_kw("INNER")) {
+                if !(self.is_kw("JOIN")
+                    || self.is_kw("LEFT")
+                    || self.is_kw("RIGHT")
+                    || self.is_kw("INNER"))
+                {
                     break;
                 }
             }
@@ -270,7 +342,10 @@ impl Parser {
             }
             if self.is_punct("*") {
                 self.bump();
-                items.push(SelectItem { expr: Expr::Star, alias: None });
+                items.push(SelectItem {
+                    expr: Expr::Star,
+                    alias: None,
+                });
             } else {
                 let e = self.expr(0)?;
                 let alias = if self.eat_kw("AS") {
@@ -313,7 +388,11 @@ impl Parser {
                         return Err("BETWEEN without AND".into());
                     }
                     let high = self.expr(prec + 1)?;
-                    lhs = Expr::Between { expr: Box::new(lhs), low: Box::new(low), high: Box::new(high) };
+                    lhs = Expr::Between {
+                        expr: Box::new(lhs),
+                        low: Box::new(low),
+                        high: Box::new(high),
+                    };
                 }
                 "IN" | "NOT IN" => {
                     let negated = op.starts_with("NOT");
@@ -325,7 +404,13 @@ impl Parser {
                             let _ = sub;
                             self.eat_punct(")");
                             let _ = start;
-                            lhs = Expr::In { expr: Box::new(lhs), list: vec![Expr::Subquery { sql: "(SELECT ...)".into() }], negated };
+                            lhs = Expr::In {
+                                expr: Box::new(lhs),
+                                list: vec![Expr::Subquery {
+                                    sql: "(SELECT ...)".into(),
+                                }],
+                                negated,
+                            };
                         } else {
                             let mut list = Vec::new();
                             loop {
@@ -338,7 +423,11 @@ impl Parser {
                                 }
                             }
                             self.eat_punct(")");
-                            lhs = Expr::In { expr: Box::new(lhs), list, negated };
+                            lhs = Expr::In {
+                                expr: Box::new(lhs),
+                                list,
+                                negated,
+                            };
                         }
                     } else {
                         lhs = Expr::Raw { text: op.clone() };
@@ -347,19 +436,34 @@ impl Parser {
                 "IS" | "IS NOT" => {
                     let negated = op == "IS NOT";
                     if self.eat_kw("NULL") {
-                        lhs = Expr::IsNull { expr: Box::new(lhs), negated };
+                        lhs = Expr::IsNull {
+                            expr: Box::new(lhs),
+                            negated,
+                        };
                     } else {
                         let rhs = self.expr(prec + 1)?;
-                        lhs = Expr::Binary { op: op.clone(), left: Box::new(lhs), right: Box::new(rhs) };
+                        lhs = Expr::Binary {
+                            op: op.clone(),
+                            left: Box::new(lhs),
+                            right: Box::new(rhs),
+                        };
                     }
                 }
                 "LIKE" | "NOT LIKE" => {
                     let rhs = self.expr(prec + 1)?;
-                    lhs = Expr::Like { expr: Box::new(lhs), pattern: Box::new(rhs), negated: op.starts_with("NOT") };
+                    lhs = Expr::Like {
+                        expr: Box::new(lhs),
+                        pattern: Box::new(rhs),
+                        negated: op.starts_with("NOT"),
+                    };
                 }
                 _ => {
                     let rhs = self.expr(prec + 1)?;
-                    lhs = Expr::Binary { op: op.clone(), left: Box::new(lhs), right: Box::new(rhs) };
+                    lhs = Expr::Binary {
+                        op: op.clone(),
+                        left: Box::new(lhs),
+                        right: Box::new(rhs),
+                    };
                 }
             }
         }
@@ -370,7 +474,8 @@ impl Parser {
         let t = self.peek();
         if t.kind == Kind::Keyword {
             let u = t.upper();
-            let next_not = self.peek_at(1).kind == Kind::Keyword && self.peek_at(1).text.eq_ignore_ascii_case("NOT");
+            let next_not = self.peek_at(1).kind == Kind::Keyword
+                && self.peek_at(1).text.eq_ignore_ascii_case("NOT");
             match u.as_str() {
                 "OR" => return Some(("OR".into(), 1)),
                 "AND" => return Some(("AND".into(), 2)),
@@ -378,7 +483,9 @@ impl Parser {
                 "BETWEEN" => return Some(("BETWEEN".into(), 4)),
                 "IN" => return Some(("IN".into(), 4)),
                 "IS" => {
-                    if self.peek_at(1).kind == Kind::Keyword && self.peek_at(1).text.eq_ignore_ascii_case("NOT") {
+                    if self.peek_at(1).kind == Kind::Keyword
+                        && self.peek_at(1).text.eq_ignore_ascii_case("NOT")
+                    {
                         return Some(("IS NOT".into(), 4));
                     }
                     return Some(("IS".into(), 4));
@@ -411,12 +518,20 @@ impl Parser {
         if self.is_kw("NOT") {
             self.bump();
             let e = self.unary()?;
-            return Ok(Expr::Unary { op: "NOT".into(), expr: Box::new(e) });
+            return Ok(Expr::Unary {
+                op: "NOT".into(),
+                expr: Box::new(e),
+            });
         }
-        if self.peek().kind == Kind::Operator && matches!(self.peek().text.as_str(), "-" | "+" | "~") {
+        if self.peek().kind == Kind::Operator
+            && matches!(self.peek().text.as_str(), "-" | "+" | "~")
+        {
             let op = self.bump().text;
             let e = self.unary()?;
-            return Ok(Expr::Unary { op, expr: Box::new(e) });
+            return Ok(Expr::Unary {
+                op,
+                expr: Box::new(e),
+            });
         }
         self.primary()
     }
@@ -430,25 +545,40 @@ impl Parser {
                     let raw_start = self.pos;
                     let _ = self.select()?;
                     let end = self.pos;
-                    let sql: String = self.toks[raw_start..end].iter().map(|x| x.text.clone()).collect::<Vec<_>>().join(" ");
+                    let sql: String = self.toks[raw_start..end]
+                        .iter()
+                        .map(|x| x.text.clone())
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     self.eat_punct(")");
                     return Ok(Expr::Subquery { sql });
                 }
                 let inner = self.expr(0)?;
                 self.eat_punct(")");
-                return Ok(Expr::Paren { expr: Box::new(inner) });
+                return Ok(Expr::Paren {
+                    expr: Box::new(inner),
+                });
             }
             Kind::Number => {
                 self.bump();
-                return Ok(Expr::Literal { value: t.text.clone(), lit_type: "number".into() });
+                return Ok(Expr::Literal {
+                    value: t.text.clone(),
+                    lit_type: "number".into(),
+                });
             }
             Kind::Str => {
                 self.bump();
-                return Ok(Expr::Literal { value: t.text.clone(), lit_type: "string".into() });
+                return Ok(Expr::Literal {
+                    value: t.text.clone(),
+                    lit_type: "string".into(),
+                });
             }
             Kind::Param => {
                 self.bump();
-                return Ok(Expr::Literal { value: t.text.clone(), lit_type: "param".into() });
+                return Ok(Expr::Literal {
+                    value: t.text.clone(),
+                    lit_type: "param".into(),
+                });
             }
             Kind::Operator if t.text == "*" => {
                 self.bump();
@@ -458,11 +588,17 @@ impl Parser {
                 let u = t.upper();
                 if u == "NULL" {
                     self.bump();
-                    return Ok(Expr::Literal { value: "NULL".into(), lit_type: "null".into() });
+                    return Ok(Expr::Literal {
+                        value: "NULL".into(),
+                        lit_type: "null".into(),
+                    });
                 }
                 if u == "TRUE" || u == "FALSE" {
                     self.bump();
-                    return Ok(Expr::Literal { value: u, lit_type: "bool".into() });
+                    return Ok(Expr::Literal {
+                        value: u,
+                        lit_type: "bool".into(),
+                    });
                 }
                 if u == "CASE" {
                     self.bump();
@@ -502,7 +638,9 @@ impl Parser {
                 }
                 // keyword used as an identifier (e.g. a column named "end")
                 self.bump();
-                return Ok(Expr::Column { name: t.text.clone() });
+                return Ok(Expr::Column {
+                    name: t.text.clone(),
+                });
             }
             Kind::Ident | Kind::QuotedIdent => {
                 self.bump();
@@ -549,7 +687,9 @@ impl Expr {
                 left.columns(out);
                 right.columns(out);
             }
-            Expr::Unary { expr, .. } | Expr::Paren { expr } | Expr::IsNull { expr, .. } => expr.columns(out),
+            Expr::Unary { expr, .. } | Expr::Paren { expr } | Expr::IsNull { expr, .. } => {
+                expr.columns(out)
+            }
             Expr::Between { expr, low, high } => {
                 expr.columns(out);
                 low.columns(out);
@@ -577,9 +717,20 @@ impl Expr {
     pub fn depth(&self) -> usize {
         match self {
             Expr::Binary { left, right, .. } => 1 + left.depth().max(right.depth()),
-            Expr::Unary { expr, .. } | Expr::Paren { expr } | Expr::IsNull { expr, .. } => 1 + expr.depth(),
-            Expr::Between { expr, low, high } => 1 + expr.depth().max(low.depth()).max(high.depth()),
-            Expr::In { expr, list, .. } => 1 + list.iter().map(|e| e.depth()).max().unwrap_or(0).max(expr.depth()),
+            Expr::Unary { expr, .. } | Expr::Paren { expr } | Expr::IsNull { expr, .. } => {
+                1 + expr.depth()
+            }
+            Expr::Between { expr, low, high } => {
+                1 + expr.depth().max(low.depth()).max(high.depth())
+            }
+            Expr::In { expr, list, .. } => {
+                1 + list
+                    .iter()
+                    .map(|e| e.depth())
+                    .max()
+                    .unwrap_or(0)
+                    .max(expr.depth())
+            }
             Expr::Like { expr, .. } => 1 + expr.depth(),
             Expr::Func { args, .. } => 1 + args.iter().map(|a| a.depth()).max().unwrap_or(0),
             _ => 1,
