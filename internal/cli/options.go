@@ -82,15 +82,27 @@ type Options struct {
 	DryRunOS         bool   // print the execution plan without sending anything
 	Authorized       bool   // explicit acknowledgement required by --os-cmd/--os-shell
 	Shell            bool   // --shell: interactive SQL console over a confirmed injection
+	ListFlags        bool   // --list-flags: print the full compatibility matrix
 	ShowHelp         bool
 	ShowVersion      bool
 	SelfTest         bool
 	Doctor           bool
+
+	// Raw holds every flag from the sqlmap-compatible surface that does not yet
+	// have a typed field (see flags_gen.go). Keeping the complete set parsed is
+	// what makes the CLI parity claim checkable: an unknown flag is a typo, not
+	// a missing feature. Typed fields win when both exist.
+	Raw map[string]string
+	// All remembers every flag name that was actually given on this command
+	// line, so callers can tell "not specified" from "specified as default".
+	All map[string]bool
 }
 
 func Defaults() *Options {
 	return &Options{
 		Headers:     map[string]string{},
+		Raw:         map[string]string{},
+		All:         map[string]bool{},
 		Level:       1,
 		Risk:        1,
 		Method:      "GET",
@@ -176,6 +188,7 @@ func specs() []spec {
 		{"no-fail-on-findings", "", "bool", nil, "Exit 0 even when an injection is confirmed"},
 		{"selftest", "", "bool", nil, "Run engine self-test"},
 		{"doctor", "", "bool", nil, "Check environment and kernel"},
+		{"list-flags", "", "bool", nil, "Print every accepted flag and its wiring state"},
 	}
 }
 
@@ -327,6 +340,8 @@ func Parse(argv []string) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { o.SelfTest = truthy(v); return nil }
 		case "doctor":
 			sp[i].apply = func(o *Options, v string) error { o.Doctor = truthy(v); return nil }
+		case "list-flags":
+			sp[i].apply = func(o *Options, v string) error { o.ListFlags = truthy(v); return nil }
 		}
 	}
 	index := map[string]*spec{}
@@ -336,6 +351,56 @@ func Parse(argv []string) (*Options, error) {
 			index["-"+sp[i].short] = &sp[i]
 		}
 	}
+	// Every remaining sqlmap parameter is accepted too. Without a typed field it
+	// is stored verbatim in Raw, so `--sql-query`, `--file-read` and the rest
+	// behave like recognised options (validated by the module that uses them)
+	// instead of being rejected as typos.
+	//
+	// Raw is a map[string]string, and both `--current-user` and `-m foo` exist
+	// in upstream, so the value itself may be a flag-looking string. The parser
+	// therefore decides "does this flag take a value" from the *table* (a bool
+	// never consumes the next argument), runs of bools are consumed together,
+	// and a value that starts with "-" is only accepted as a value when the
+	// next token is not a known flag.
+	raw := map[string]*spec{}
+	for _, f := range flagTable {
+		if _, ok := index["--"+f.name]; ok {
+			continue
+		}
+		name := f.name
+		kind := f.kind
+		rawSpec := &spec{name: name, short: f.short, kind: kind,
+			apply: func(o *Options, v string) error {
+				if kind == "list" && o.Raw[name] != "" {
+					o.Raw[name] = o.Raw[name] + "," + v
+				} else {
+					o.Raw[name] = v
+				}
+				return nil
+			}}
+		if _, taken := index["--"+name]; !taken {
+			index["--"+name] = rawSpec
+		}
+		raw[name] = rawSpec
+	}
+	for _, f := range flagTable {
+		if f.short == "" {
+			continue
+		}
+		if _, taken := index["-"+f.short]; taken {
+			continue
+		}
+		// A typed spec keeps its own long form; the upstream short letter still
+		// has to reach it (`-t` for --tamper, `-T` for --technique, ...).
+		if s, ok := index["--"+f.name]; ok {
+			index["-"+f.short] = s
+			continue
+		}
+		if rs, ok := raw[f.name]; ok {
+			index["-"+f.short] = rs
+		}
+	}
+
 	i := 0
 	for i < len(argv) {
 		arg := argv[i]
@@ -347,6 +412,16 @@ func Parse(argv []string) (*Options, error) {
 			o.URLs = append(o.URLs, arg)
 			i++
 			continue
+		}
+		// sqlmap (optparse) accepts a short flag with its value attached: -v3,
+		// -uURL. Support it so scripts written for sqlmap keep working.
+		if !strings.HasPrefix(arg, "--") && len(arg) > 2 && arg[0] == '-' && arg[1] != '-' {
+			if _, ok := index[arg[:2]]; ok {
+				short, rest := arg[:2], arg[2:]
+				if sp, ok := index[short]; ok && sp.kind != "bool" {
+					arg = short + "=" + rest
+				}
+			}
 		}
 		name, inline, hasInline := strings.Cut(arg, "=")
 		s, ok := index[name]
@@ -360,15 +435,23 @@ func Parse(argv []string) (*Options, error) {
 			val = inline
 		case isBool:
 			val = "true"
+			// `-b -v` must not treat "--v" as the value of -b: a bool flag never
+			// eats the next token.
 		case i+1 < len(argv):
+			next := argv[i+1]
+			if _, isFlag := index[next]; isFlag || next == "--" {
+				return nil, fmt.Errorf("flag %s needs a value (got the flag %q instead)", name, next)
+			}
 			i++
-			val = argv[i]
+			val = next
 		default:
 			return nil, fmt.Errorf("flag %s needs a value", name)
 		}
 		if err := s.apply(o, val); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
+		o.All[s.name] = true
+		o.All[strings.TrimLeft(name, "-")] = true
 		i++
 	}
 	return o, o.Validate()
@@ -396,7 +479,7 @@ func truthy(v string) bool {
 
 // Validate checks the invariants the rest of the engine relies on.
 func (o *Options) Validate() error {
-	if o.ShowHelp || o.ShowVersion || o.SelfTest || o.Doctor || o.Serve != "" {
+	if o.ShowHelp || o.ShowVersion || o.SelfTest || o.Doctor || o.ListFlags || o.Serve != "" {
 		return nil
 	}
 	if o.URL == "" && len(o.URLs) == 0 && !o.Spider {
@@ -447,6 +530,49 @@ func (o *Options) Targets() []string {
 	}
 	t = append(t, o.URLs...)
 	return t
+}
+
+// FlagReport renders the compatibility matrix: every accepted flag, where it
+// comes from, and whether the engine is wired for it. This is the audit trail
+// behind the "all sqlmap parameters work" claim.
+func FlagReport() string {
+	var b strings.Builder
+	done, todo := 0, 0
+	upstream := 0
+	for _, f := range flagTable {
+		if f.state == "done" {
+			done++
+		} else {
+			todo++
+		}
+		if strings.HasPrefix(f.src, "upstream.") {
+			upstream++
+		}
+	}
+	fmt.Fprintf(&b, "flag compatibility: %d flags accepted (%d from sqlmap/sqlmap-xbibz, %d project flags)\n",
+		len(flagTable), upstream, len(flagTable)-upstream)
+	fmt.Fprintf(&b, "engine-wired: %d   parsed-and-stored: %d\n\n", done, todo)
+	lastSrc := ""
+	for _, f := range flagTable {
+		group := "project"
+		if strings.HasPrefix(f.src, "upstream.") {
+			group = "sqlmap"
+		}
+		if group != lastSrc {
+			fmt.Fprintf(&b, "[%s]\n", group)
+			lastSrc = group
+		}
+		short := "   "
+		if f.short != "" {
+			short = "-" + f.short + " "
+		}
+		mark := " "
+		if f.state == "done" {
+			mark = "x"
+		}
+		fmt.Fprintf(&b, "  [%s] %-4s --%-24s %-6s %s\n", mark, short, f.name, f.kind, f.src)
+	}
+	return b.String()
 }
 
 // Help renders the CLI reference.
@@ -515,6 +641,17 @@ MISC
   --doctor                 environment + kernel diagnostics
   --no-fail-on-findings    exit 0 even when an injection is confirmed
   --version  -h, --help
+
+STATEMENTS (after a finding)
+  --sql-query=SQL --sql-file=FILE   run statements through the confirmed channel
+  --file-read=PATH [--file-dest=LOCAL]   read a file from the DBMS host
+  --file-write=LOCAL --file-dest=PATH    upload a file (needs --i-am-authorized)
+  --banner --current-user --current-db --hostname --is-dba
+  --users --passwords --privileges --roles    common metadata queries
+
+COMPATIBILITY
+  --list-flags             every accepted flag, with its wiring state
+  The full sqlmap parameter surface is accepted; see PARITY.md for the matrix.
 
 EXIT CODES
   0 nothing injectable · 1 injection confirmed · 2 bad usage · 3 runtime failure

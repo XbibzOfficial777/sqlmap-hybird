@@ -77,6 +77,10 @@ func run(argv []string) int {
 			kver = s
 		}
 	}
+	if opts.ListFlags {
+		fmt.Print(cli.FlagReport())
+		return 0
+	}
 	if opts.ShowVersion {
 		fmt.Printf("xqlmap %s (kernel %s, %s/%s, build %s)\n",
 			cli.Version, kver, runtime.GOOS, runtime.GOARCH, cli.BuildInfo)

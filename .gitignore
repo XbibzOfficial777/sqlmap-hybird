@@ -9,3 +9,4 @@ session.json
 report-*.json
 findings-*.jsonl
 .deploy/
+__pycache__/

@@ -87,6 +87,13 @@ jobs:
           path: internal/kernel/native/linux/amd64
       - name: unit tests
         run: go test ./...
+
+      - name: Flag parity
+        # The compatibility claim is generated from upstream and checked here:
+        # every listed flag must parse, and PARITY.md must match the code.
+        run: |
+          python3 scripts/gen-parity-doc.py --check
+          go test ./internal/cli/ -run 'Parity|Every|Short|State|Unknown' -v
       # The integration tests build and drive the vulnerable local target; they
       # are the only proof that each technique still fires end to end.
       - name: integration tests

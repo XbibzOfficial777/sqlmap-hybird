@@ -24,6 +24,7 @@ import (
 	"github.com/xqlmap/xqlmap/internal/osx"
 	"github.com/xqlmap/xqlmap/internal/shell"
 	"github.com/xqlmap/xqlmap/internal/spider"
+	"github.com/xqlmap/xqlmap/internal/sqlo"
 	"github.com/xqlmap/xqlmap/internal/target"
 	"github.com/xqlmap/xqlmap/internal/waf"
 )
@@ -175,6 +176,37 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	if (r.Opts.OSCmd != "" || r.Opts.OSShell) && len(rep.Findings) > 0 {
 		if err := r.runCommand(ctx, rep.Findings[0]); err != nil {
 			r.Log.Warnf("command execution: %v", err)
+		}
+	}
+
+	// ---- stage 5b: statement-level actions (--sql-query, --file-read, metadata)
+	if sqlo.Requests(r.Opts) && len(rep.Findings) > 0 {
+		r.Log.Debugf("statement actions requested")
+		best := rep.Findings[0]
+		if t, err := target.Parse(best.URL, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, "", ""); err == nil {
+			sh, serr := shell.New(r.Log, r.HTTP, r.Opts, t, best, r.stdout())
+			if serr != nil {
+				r.Log.Warnf("statement channel: %v", serr)
+			} else {
+				dbms := best.DBMS
+				if r.Opts.DBMS != "" {
+					dbms = r.Opts.DBMS
+				}
+				if dbms == "" {
+					dbms = sh.DBMS // shell.New already resolved the dialect
+				}
+				if d, _, _, err := kernel.NormalizeDialect(dbms); err == nil && d != "" {
+					dbms = d
+				}
+				rq := &sqlo.Runner{Shell: sh, Opts: r.Opts, DBMS: dbms,
+					Authorized: r.Opts.Authorized,
+					Out: func(f string, a ...any) {
+						fmt.Fprintf(r.stdout(), f, a...)
+					}}
+				if err := rq.Run(ctx); err != nil {
+					r.Log.Warnf("statement action: %v", err)
+				}
+			}
 		}
 	}
 
