@@ -613,6 +613,9 @@ xqlmap --server 127.0.0.1:8775 --api-key secret --api-tasks 4
 
 ---
 
+<img width="1080" height="2400" alt="1194835" src="https://github.com/user-attachments/assets/d160a150-f2ed-4098-b487-6b88b4384925" />
+
+
 ## Legal
 
 Only test systems you own or have written authorisation to test. Unauthorised
