@@ -9,7 +9,7 @@ set -euo pipefail
 DIST="${1:-dist}"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-VERSION="${XQLMAP_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo 3.1.0)}"
+VERSION="${XQLMAP_VERSION:-$(git describe --tags --always 2>/dev/null || cat VERSION)}"
 VERSION="${VERSION#v}"
 
 # Every platform ships a portable build. The kernel-linked build is required

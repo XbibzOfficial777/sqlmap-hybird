@@ -1,7 +1,7 @@
 # xqlmap — Rust kernel + Go orchestrator
 SHELL := /bin/bash
 BIN   := bin/xqlmap
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 3.1.0)
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || cat VERSION)
 LDFLAGS := -s -w -X github.com/xqlmap/xqlmap/internal/cli.Version=$(VERSION) \
            -X github.com/xqlmap/xqlmap/internal/cli.BuildInfo=$(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 GOOS  ?= $(shell go env GOOS)

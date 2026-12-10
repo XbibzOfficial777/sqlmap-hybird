@@ -11,7 +11,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-VERSION="${XQLMAP_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo 3.1.0)}"
+VERSION="${XQLMAP_VERSION:-$(git describe --tags --always 2>/dev/null || cat VERSION)}"
 VERSION="${VERSION#v}"
 BUILD_INFO="${BUILD_INFO:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}"
 LDFLAGS="-s -w -X github.com/xqlmap/xqlmap/internal/cli.Version=$VERSION -X github.com/xqlmap/xqlmap/internal/cli.BuildInfo=$BUILD_INFO"

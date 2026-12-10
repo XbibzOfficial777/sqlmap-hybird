@@ -9,7 +9,10 @@
 # otherwise it builds from source (needs Go + Rust, which it can install).
 set -euo pipefail
 
-VERSION="${XQLMAP_VERSION:-3.1.0}"   # overridden by scripts/release.sh with the tag
+# Single source of truth: the VERSION file at the repo root. A published tag also
+# overrides this (scripts/release.sh passes XQLMAP_VERSION), so a stale default can
+# never make "curl | bash" fetch the wrong archive.
+VERSION="${XQLMAP_VERSION:-$(cat "$(dirname "${BASH_SOURCE[0]:-$0}")/VERSION" 2>/dev/null || echo 3.2.0)}"
 # Override with XQLMAP_REPO=<owner>/<repo> if you publish from a fork.
 REPO="${XQLMAP_REPO:-XbibzOfficial777/sqlmap-hybird}"
 PREFIX="${PREFIX:-$HOME/.local}"
