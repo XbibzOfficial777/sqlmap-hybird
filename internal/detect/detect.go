@@ -567,7 +567,7 @@ func (e *Engine) timed(ctx context.Context, t *target.Target, p target.Point) {
 	var baseline []float64
 	for i := 0; i < 3; i++ {
 		r := e.fire(ctx, t, p, p.Value)
-		if r.Err != nil {
+		if r.Err != nil || r.Delayed {
 			return
 		}
 		baseline = append(baseline, float64(r.Elapsed.Milliseconds()))
@@ -588,11 +588,15 @@ func (e *Engine) timed(ctx context.Context, t *target.Target, p target.Point) {
 		hits := 0
 		for i := 0; i < 3; i++ {
 			r := e.fire(ctx, t, p, payloadSQL)
-			if r.Err != nil {
+			// A response that outlived the read timeout is reported as an error
+			// by the HTTP stack, but the wait *is* the signal a delay payload
+			// produces. Dropping it made time-based detection depend on the
+			// configured timeout being longer than the injected delay.
+			if r.Err != nil && !r.Delayed {
 				break
 			}
 			delayed = append(delayed, float64(r.Elapsed.Milliseconds()))
-			if r.Elapsed >= time.Duration(delayMs*0.55)*time.Millisecond {
+			if r.Delayed || r.Elapsed >= time.Duration(delayMs*0.55)*time.Millisecond {
 				hits++
 			}
 		}

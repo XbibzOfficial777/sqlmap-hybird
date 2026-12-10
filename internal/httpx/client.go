@@ -41,6 +41,11 @@ type Response struct {
 	Elapsed  time.Duration
 	Err      error
 	Redirect string
+	// Delayed marks a request that outlived the read timeout. The attempt is
+	// reported as an error (as Go's client does), but the elapsed time is the
+	// only usable evidence that the payload reached a delay function, so the
+	// caller keeps it instead of retrying and losing the difference.
+	Delayed bool
 }
 
 // Client wraps a pooled http.Client plus pacing and retry policy.
@@ -188,6 +193,7 @@ func (c *Client) Do(ctx context.Context, method, rawURL string, body string, ext
 		if err := c.pace(ctx); err != nil {
 			return &Response{URL: rawURL, Err: err, Elapsed: time.Since(start)}
 		}
+		attemptStart := time.Now()
 		resp, err := c.once(ctx, method, rawURL, body, extra)
 		c.mu.Lock()
 		c.reqs++
@@ -196,6 +202,12 @@ func (c *Client) Do(ctx context.Context, method, rawURL string, body string, ext
 		}
 		c.lastReq = time.Now()
 		c.mu.Unlock()
+		if err != nil && resp != nil && resp.Delayed {
+			// The attempt itself took longer than the read timeout: that is the
+			// signal a time-based scan looks for. Retrying would hide it.
+			resp.Elapsed = time.Since(attemptStart)
+			return resp
+		}
 		if err == nil {
 			resp.Elapsed = time.Since(start)
 			return resp
@@ -263,6 +275,10 @@ func (c *Client) once(ctx context.Context, method, rawURL, body string, extra ma
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return &Response{URL: rawURL, Err: err, Delayed: true}, err
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -277,6 +293,10 @@ func (c *Client) once(ctx context.Context, method, rawURL, body string, extra ma
 	// Cap response bodies: SQLi detection never needs more than 4 MiB.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil && len(data) == 0 {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return &Response{URL: rawURL, Err: err, Delayed: true}, err
+		}
 		return nil, err
 	}
 	r := &Response{
