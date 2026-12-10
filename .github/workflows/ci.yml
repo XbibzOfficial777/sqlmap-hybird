@@ -14,7 +14,7 @@ jobs:
   # first so a typo does not burn ten minutes of runner time.
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # pinned: ubuntu-26.04 images still lack gcc-aarch64-linux-gnu
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -43,7 +43,7 @@ jobs:
   # broken, and only half the value if a translation silently disappears.
   community:
     name: Community files
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # pinned: ubuntu-26.04 images still lack gcc-aarch64-linux-gnu
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -77,7 +77,7 @@ jobs:
   # cannot starve the test jobs on a constrained runner.
   clippy:
     name: Clippy (Rust)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # pinned: ubuntu-26.04 images still lack gcc-aarch64-linux-gnu
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -91,7 +91,7 @@ jobs:
 
   kernel:
     name: Kernel tests (Rust)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # pinned: ubuntu-26.04 images still lack gcc-aarch64-linux-gnu
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -109,7 +109,7 @@ jobs:
 
   go:
     name: Orchestrator (Go)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # pinned: ubuntu-26.04 images still lack gcc-aarch64-linux-gnu
     needs: kernel
     steps:
       - uses: actions/checkout@v4
@@ -177,7 +177,7 @@ jobs:
   # types lived in a cgo-only file and `CGO_ENABLED=0` stopped compiling.
   no-cgo:
     name: Degraded build (no cgo)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # pinned: ubuntu-26.04 images still lack gcc-aarch64-linux-gnu
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -221,7 +221,7 @@ jobs:
   # cannot be built. It now builds exactly what the release ships.
   cross:
     name: Cross-compile kernels
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # pinned: ubuntu-26.04 images still lack gcc-aarch64-linux-gnu
     strategy:
       fail-fast: false
       matrix:
@@ -262,7 +262,7 @@ jobs:
   # End-to-end against a real Linux binary built the same way a user gets it.
   smoke:
     name: Release smoke test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # pinned: ubuntu-26.04 images still lack gcc-aarch64-linux-gnu
     needs: [go, cross]
     steps:
       - uses: actions/checkout@v4
