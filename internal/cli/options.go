@@ -89,6 +89,13 @@ type Options struct {
 	SecondReq    string   // --second-req: request file used as the secondary page
 	Titles       bool     // --titles: compare <title> only
 	TextOnly     bool     // --text-only: compare visible text only
+	TimeSec      int      // --time-sec: injected delay for time-based payloads
+	Prefix       string   // --prefix: prepended to every payload
+	Suffix       string   // --suffix: appended to every payload
+	OSName       string   // --os: back-end operating system
+	DBMSCred     string   // --dbms-cred: user:pass for the DBMS
+	EvalCode     string   // --eval-code: python code run before each request
+	DNSDomain    string   // --dns-domain: exfiltration domain
 	UChars       string   // --union-char: character used as the UNION filler
 	UCols        int      // --union-cols: column count to assume
 	NoCast       bool     // --no-cast: no type casting on extracted data
@@ -262,6 +269,13 @@ func specs() []spec {
 		{"mobile", "", "bool", nil, "Use a mobile User-Agent"},
 		{"second-url", "", "string", nil, "Secondary page fetched with every payload"},
 		{"second-req", "", "string", nil, "Request file used as the secondary page"},
+		{"time-sec", "", "int", nil, "Injected delay in seconds"},
+		{"prefix", "", "string", nil, "String prepended to every payload"},
+		{"suffix", "", "string", nil, "String appended to every payload"},
+		{"os", "", "string", nil, "Back-end operating system"},
+		{"dbms-cred", "", "string", nil, "DBMS credentials user:pass"},
+		{"eval-code", "", "string", nil, "Code evaluated before each request"},
+		{"dns-domain", "", "string", nil, "DNS exfiltration domain"},
 		{"u-char", "", "string", nil, "Filler character for UNION payloads"},
 		{"u-cols", "", "int", nil, "Column count to assume for UNION"},
 	}
@@ -495,6 +509,20 @@ func parse(argv []string, noTargetOK bool) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { o.SecondURL = v; return nil }
 		case "second-req":
 			sp[i].apply = func(o *Options, v string) error { o.SecondReq = v; return nil }
+		case "time-sec":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.TimeSec, v, 1, 60) }
+		case "prefix":
+			sp[i].apply = func(o *Options, v string) error { o.Prefix = v; return nil }
+		case "suffix":
+			sp[i].apply = func(o *Options, v string) error { o.Suffix = v; return nil }
+		case "os":
+			sp[i].apply = func(o *Options, v string) error { o.OSName = strings.ToLower(v); return nil }
+		case "dbms-cred":
+			sp[i].apply = func(o *Options, v string) error { o.DBMSCred = v; return nil }
+		case "eval-code":
+			sp[i].apply = func(o *Options, v string) error { o.EvalCode = v; return nil }
+		case "dns-domain":
+			sp[i].apply = func(o *Options, v string) error { o.DNSDomain = v; return nil }
 		case "u-char":
 			sp[i].apply = func(o *Options, v string) error { o.UChars = v; return nil }
 		case "u-cols":
@@ -758,7 +786,11 @@ func (o *Options) upgradeToSSL() {
 }
 
 func (o *Options) Validate() error {
-	if o.ShowHelp || o.ShowVersion || o.SelfTest || o.Doctor || o.ListFlags || o.Serve != "" {
+	// Informational flags exit before a scan ever starts, so they do not need a
+	// target. Anything else does.
+	if o.ShowHelp || o.ShowVersion || o.SelfTest || o.Doctor || o.ListFlags || o.Serve != "" ||
+		o.Raw["list-tampers"] != "" || o.Raw["dependencies"] != "" ||
+		o.Raw["save-config"] != "" || o.Raw["purge"] != "" {
 		return nil
 	}
 	// A target can come from the command line, a bulk list, a captured log, or

@@ -164,7 +164,13 @@ func (e *Engine) SetChain(chain []string) {
 // payload renders a payload through the structural rewriter and the tamper
 // chain. Literal contents are never touched by the structural pass.
 func (e *Engine) payload(in string) string {
+	// --prefix/--suffix wrap every payload. They exist because some back ends
+	// need surrounding syntax (a closing paren, an opening quote) that the
+	// payload generator cannot know about.
 	out := in
+	if e.Opts.Prefix != "" || e.Opts.Suffix != "" {
+		out = e.Opts.Prefix + out + e.Opts.Suffix
+	}
 	if e.obf != nil {
 		if r, err := e.obf.Apply(out); err == nil {
 			out = r
@@ -620,6 +626,14 @@ func (e *Engine) timed(ctx context.Context, t *target.Target, p target.Point) {
 		return
 	}
 	delayMs := 5000.0
+	// --time-sec changes the injected delay; the payload set was rendered for the
+	// default, so scale the expectation with the flag rather than ignoring it.
+	if e.Opts.TimeSec > 0 {
+		delayMs = float64(e.Opts.TimeSec*1000) - 500
+		if delayMs < 500 {
+			delayMs = 500
+		}
+	}
 	// Warm up first: on a cold runner the very first request pays connection
 	// setup and would otherwise be mistaken for an already-slow server.
 	if r := e.fire(ctx, t, p, p.Value); r.Err != nil {

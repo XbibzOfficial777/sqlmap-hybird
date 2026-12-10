@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"runtime"
 	"strings"
@@ -60,6 +61,26 @@ func installSignalPolicy() {
 // interruptHook lets the active run cancel its own context on the first signal.
 var interruptHook func()
 
+// runAlert executes the --alert command with the run's facts in the environment.
+func runAlert(command string, rep *scan.Report) error {
+	if rep == nil || len(rep.Findings) == 0 {
+		return nil
+	}
+	f := rep.Findings[0]
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Env = append(os.Environ(),
+		"XQLMAP_URL="+f.URL,
+		"XQLMAP_PARAM="+f.Param,
+		"XQLMAP_TECHNIQUE="+f.Technique,
+		"XQLMAP_DBMS="+f.DBMS,
+		fmt.Sprintf("XQLMAP_CONFIDENCE=%d", f.Confidence),
+		fmt.Sprintf("XQLMAP_FINDINGS=%d", len(rep.Findings)),
+	)
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
 // rawTruthy reads a boolean from the compatibility store.
 func rawTruthy(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
@@ -106,6 +127,16 @@ func run(argv []string) int {
 		fmt.Print(cli.FlagReport())
 		return 0
 	}
+	if rawTruthy(opts.Raw["list-tampers"]) {
+		fmt.Print(cli.RenderTampers())
+		return 0
+	}
+	if rawTruthy(opts.Raw["dependencies"]) {
+		kv, kerr := kernel.Version()
+		ver, _ := kv["version"].(string)
+		fmt.Print(cli.RenderDependencies(cli.Dependencies(ver, kerr)))
+		return 0
+	}
 	if opts.ShowVersion {
 		fmt.Printf("xqlmap %s (kernel %s, %s/%s, build %s)\n",
 			cli.Version, kver, runtime.GOOS, runtime.GOARCH, cli.BuildInfo)
@@ -124,6 +155,9 @@ func run(argv []string) int {
 		log.Plain = true
 	}
 
+	if rawTruthy(opts.Raw["purge"]) {
+		return doPurge(log, opts)
+	}
 	if opts.SelfTest {
 		return doSelfTest(log)
 	}
@@ -180,6 +214,18 @@ func run(argv []string) int {
 		return exitRuntime
 	}
 	if len(rep.Findings) > 0 {
+		// --alert: run a command when a finding is confirmed (a pager, a webhook,
+		// a desktop notification). The command runs with the finding in the
+		// environment; a failure is reported but does not change the exit code.
+		if cmd := opts.Raw["alert"]; cmd != "" {
+			if err := runAlert(cmd, rep); err != nil {
+				log.Warnf("--alert: %v", err)
+			}
+		}
+		// --beep: an audible cue, only when a human is watching.
+		if rawTruthy(opts.Raw["beep"]) && !opts.Silent {
+			fmt.Fprint(os.Stdout, "\a")
+		}
 		// A confirmed injection is a meaningful result for a pipeline, so it
 		// gets its own code: `xqlmap ... || fail_the_build` works without
 		// parsing output. --no-fail-on-findings restores exit 0.
@@ -320,4 +366,30 @@ func doDoctor(l *logx.Logger, o *cli.Options) int {
 		l.Infof("target reachability not checked in doctor (no network side effects)")
 	}
 	return 0
+}
+
+// doPurge implements --purge: remove this project's local state (session store
+// and generated artifacts) so the next run starts clean. It never touches the
+// target.
+func doPurge(l *logx.Logger, opts *cli.Options) int {
+	removed := 0
+	paths := []string{opts.SessionFile}
+	if opts.OutputDir != "" {
+		paths = append(paths, opts.OutputDir)
+	}
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if err := os.RemoveAll(p); err != nil {
+			l.Warnf("--purge %s: %v", p, err)
+			continue
+		}
+		removed++
+		l.Infof("purged %s", p)
+	}
+	if removed == 0 {
+		l.Infof("nothing to purge (no --session-file or --output-dir)")
+	}
+	return exitOK
 }

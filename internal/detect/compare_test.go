@@ -110,3 +110,18 @@ func TestMatcherOverARealResponse(t *testing.T) {
 		t.Fatal("id=2 should not be the true branch")
 	}
 }
+
+// --prefix/--suffix must reach the wire: a payload inside a quoted context needs
+// them, and a silent no-op would look like "the target is not injectable".
+func TestPrefixAndSuffixWrapThePayload(t *testing.T) {
+	o := cli.Defaults()
+	o.Prefix = "')"
+	o.Suffix = "-- -"
+	e := &Engine{Opts: o}
+	if got := e.payload("1 AND 1=1"); got != "')1 AND 1=1-- -" {
+		t.Errorf("payload = %q", got)
+	}
+	if got := (&Engine{Opts: cli.Defaults()}).payload("x"); got != "x" {
+		t.Errorf("without prefix/suffix the payload must be untouched, got %q", got)
+	}
+}
