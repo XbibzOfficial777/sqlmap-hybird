@@ -36,7 +36,12 @@ for t in "${targets[@]}"; do
     fail=1
     continue
   fi
-  ( cd "$OUT" && tar -czf "${name}.tar.gz" -C "$name" "$bin" && rm -rf "$name" )
+  # shy is a thin launcher; build it for the same target and ship it alongside
+  CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "-s -w" \
+    -o "$OUT/$name/shy" ./cmd/shy
+  [[ "$goos" == "windows" ]] && mv "$OUT/$name/shy" "$OUT/$name/shy.exe"
+  ( cd "$OUT/$name" && tar -czf "../${name}.tar.gz" * )
+  rm -rf "$OUT/$name"
   printf '    dist/%s.tar.gz\n' "$name"
 done
 

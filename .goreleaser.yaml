@@ -48,6 +48,19 @@ builds:
         goarch: arm64
         env: [CGO_ENABLED=1, CC=aarch64-linux-android21-clang]
 
+  # shy: the short interface, no cgo, same targets
+  - id: shy
+    main: ./cmd/shy
+    binary: shy
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+
 archives:
   - id: default
     formats: [tar.gz]
@@ -58,6 +71,8 @@ archives:
       - LICENSE
       - README.md
       - install.sh
+    # both binaries land in the same tarball, which is what install.sh expects
+    ids: [xqlmap, shy]
 
 checksum:
   name_template: checksums.txt

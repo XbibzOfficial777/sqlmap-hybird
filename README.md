@@ -50,7 +50,18 @@ the HTTP path — the kernel is a library, not a service.
 ### One line (Linux · macOS · Termux)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<OWNER>/xqlmap/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/XbibzOfficial777/sqlmap-hybird/main/install.sh | bash
+```
+
+You get two commands: **`shy`** (short, opinionated) and **`xqlmap`** (the full
+engine). They are the same binary tree — `shy` just adds presets and passes the
+rest through.
+
+```bash
+shy "https://target/item.php?id=1"          # scan: WAF → detect → escalate
+shy "https://target/item.php?id=1" --dbs    # enumeration preset
+shy "https://target/item.php?id=1" --quick  # fastest triage (boolean only)
+shy doctor | selftest | update | version
 ```
 
 The installer:
@@ -70,7 +81,7 @@ The installer:
 ### From source
 
 ```bash
-git clone https://github.com/<OWNER>/xqlmap && cd xqlmap
+git clone https://github.com/XbibzOfficial777/sqlmap-hybird && cd sqlmap-hybird
 make build                     # rust kernel -> go binary -> bin/xqlmap
 make test                      # cargo test + go test
 make integration               # end-to-end against a local vulnerable target

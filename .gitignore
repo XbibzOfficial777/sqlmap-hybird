@@ -8,3 +8,4 @@ internal/kernel/native/**/*.a
 session.json
 report-*.json
 findings-*.jsonl
+.deploy/

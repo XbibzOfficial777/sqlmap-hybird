@@ -35,6 +35,12 @@ for f in "$DIST"/*.tar.gz; do
     printf 'archive %s has no xqlmap binary (contents: %s)\n' "$f" "$listing" >&2
     missing=$((missing + 1))
   fi
+  # `shy` is documented as the short interface; if it is missing from the
+  # archive the documented command does not exist for users.
+  if ! grep -qE '(^|/)shy(\.exe)?$' <<<"$listing"; then
+    printf 'archive %s is missing the shy launcher (contents: %s)\n' "$f" "$listing" >&2
+    missing=$((missing + 1))
+  fi
   size=$(stat -c %s "$f" 2>/dev/null || stat -f %z "$f")
   if [[ "$size" -lt 1000000 ]]; then
     printf 'archive %s is suspiciously small (%s bytes)\n' "$f" "$size" >&2

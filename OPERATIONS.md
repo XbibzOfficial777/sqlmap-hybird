@@ -5,6 +5,15 @@ writes, what it can do by accident, and what to do when a run goes wrong.
 
 ---
 
+## 0. Two commands
+
+| Command | What it is |
+|---|---|
+| `xqlmap` | the engine: every flag, sqlmap-compatible |
+| `shy` | a thin launcher with presets (`shy <url>`, `shy ... --dbs`, `--quick`, `doctor`, `selftest`, `update`). It forwards flags verbatim and never adds capability — in particular it never adds `--i-am-authorized` for you |
+
+Exit codes are identical because `shy` exits with the engine's code.
+
 ## 1. What it needs
 
 | | Requirement |

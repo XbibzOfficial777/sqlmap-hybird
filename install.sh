@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# xqlmap automatic installer — Linux, macOS, Termux (Android, non-root), WSL.
+# sqlmap-hybird automatic installer — Linux, macOS, Termux (Android, non-root), WSL.
 #
-#   curl -fsSL https://raw.githubusercontent.com/<org>/xqlmap/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/XbibzOfficial777/sqlmap-hybird/main/install.sh | bash
 #   ./install.sh --prefix ~/.local --from-source
 #   ./install.sh --uninstall
 #
@@ -11,7 +11,7 @@ set -euo pipefail
 
 VERSION="${XQLMAP_VERSION:-3.1.0}"   # overridden by scripts/release.sh with the tag
 # Override with XQLMAP_REPO=<owner>/<repo> if you publish from a fork.
-REPO="${XQLMAP_REPO:-xqlmap/xqlmap}"
+REPO="${XQLMAP_REPO:-XbibzOfficial777/sqlmap-hybird}"
 PREFIX="${PREFIX:-$HOME/.local}"
 BINDIR="$PREFIX/bin"
 SHAREDIR="$PREFIX/share/xqlmap"
@@ -162,6 +162,14 @@ install_binary() {
   [[ -n "$bin" ]] || { warn "archive did not contain the binary"; return 1; }
   install -d "$BINDIR"
   install -m 0755 "$bin" "$BINDIR/xqlmap"
+  # `shy` is the short interface; it ships in the same archive when present and
+  # is built from the same tree, so there is nothing extra to download.
+  local shy
+  shy="$(find /tmp/xqlmap-extract -type f -name 'shy*' -perm -u+x | head -1)"
+  if [[ -n "$shy" ]]; then
+    install -m 0755 "$shy" "$BINDIR/shy"
+    ok "installed $BINDIR/shy"
+  fi
   ok "installed $BINDIR/xqlmap ($variant build)"
 }
 
@@ -191,6 +199,8 @@ build_from_source() {
     CGO_ENABLED=1 go build -trimpath \
       -ldflags "-s -w -X github.com/xqlmap/xqlmap/internal/cli.Version=${VERSION} -X github.com/xqlmap/xqlmap/internal/cli.BuildInfo=from-source" \
       -o "$BINDIR/xqlmap" ./cmd/xqlmap
+    say "compiling shy (short interface)"
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$BINDIR/shy" ./cmd/shy
   )
   ok "built $BINDIR/xqlmap"
 }

@@ -44,7 +44,10 @@ jobs:
             CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath \
               -ldflags "-s -w -X github.com/xqlmap/xqlmap/internal/cli.Version=${GITHUB_REF_NAME#v} -X github.com/xqlmap/xqlmap/internal/cli.BuildInfo=${GITHUB_SHA::7}" \
               -o "dist/$name/$bin" ./cmd/xqlmap
-            ( cd dist && tar -czf "$name.tar.gz" -C "$name" "$bin" && rm -rf "$name" )
+            shy=shy; [ "$1" = windows ] && shy=shy.exe
+            CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w" \
+              -o "dist/$name/$shy" ./cmd/shy
+            ( cd dist && tar -czf "$name.tar.gz" -C "$name" "$bin" "$shy" && rm -rf "$name" )
           done
       - name: Verify the release artefacts are what the installer expects
         run: ./scripts/verify-release.sh dist

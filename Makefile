@@ -24,7 +24,9 @@ kernel:
 build: kernel
 	@echo "==> go orchestrator"
 	CGO_ENABLED=1 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/xqlmap
-	@ls -lh $(BIN)
+	@echo "==> shy (short interface)"
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/shy ./cmd/shy
+	@ls -lh $(BIN) bin/shy
 
 ## kernel-lib: only stage the already-built archive (used when Rust is absent)
 kernel-lib:
@@ -34,6 +36,7 @@ kernel-lib:
 ## portable: build without cgo (kernel-free fallback binary)
 portable:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/xqlmap-nocgo ./cmd/xqlmap
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/shy ./cmd/shy
 
 ## test: unit tests for both languages
 test:
