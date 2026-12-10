@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,11 +59,58 @@ type Runner struct {
 }
 
 func New(o *cli.Options, l *logx.Logger) (*Runner, error) {
+	if err := prepareNetworkFlags(o, l); err != nil {
+		return nil, err
+	}
 	h, err := httpx.New(o)
 	if err != nil {
 		return nil, err
 	}
 	return &Runner{Opts: o, Log: l, HTTP: h}, nil
+}
+
+// prepareNetworkFlags resolves the flags that describe *how* to reach the target
+// before the client is built: --tor/--tor-port/--tor-type, --proxy-file,
+// --load-cookies and --auth-*. Each one either produces a usable setting or an
+// error; none of them is allowed to be silently ignored.
+func prepareNetworkFlags(o *cli.Options, l *logx.Logger) error {
+	if tor := o.TorProxy(); tor != "" {
+		if o.Proxy != "" && o.Proxy != tor {
+			l.Warnf("--tor overrides --proxy (%s)", o.Proxy)
+		}
+		o.Proxy = tor
+		if err := o.ParseAuth(); err != nil {
+			return err
+		}
+		return nil
+	}
+	if len(o.SafeURLs) == 0 && o.Raw["safe-url"] != "" {
+		o.SafeURLs = []string{o.Raw["safe-url"]}
+	}
+	if o.Raw["load-cookies"] != "" {
+		cs, err := cli.LoadCookies(o.Raw["load-cookies"])
+		if err != nil {
+			return err
+		}
+		hdr := cli.CookieHeader(cs, hostOf(o.URL))
+		if hdr != "" {
+			if o.Cookie != "" {
+				o.Cookie = o.Cookie + "; " + hdr
+			} else {
+				o.Cookie = hdr
+			}
+		}
+	}
+	return o.ParseAuth()
+}
+
+// hostOf returns host:port of a URL, or "" when it is not parseable.
+func hostOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Host
 }
 
 // Run executes the pipeline and returns a report.

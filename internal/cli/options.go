@@ -89,6 +89,10 @@ type Options struct {
 	SecondReq    string   // --second-req: request file used as the secondary page
 	Titles       bool     // --titles: compare <title> only
 	TextOnly     bool     // --text-only: compare visible text only
+	ProxyFile    string   // --proxy-file: rotate proxies from this list
+	ProxyFreq    int      // --proxy-freq: switch proxy every N requests
+	AuthType     string   // --auth-type: basic | digest | bearer
+	AuthCred     string   // --auth-cred: user:pass or a bearer token
 	TimeSec      int      // --time-sec: injected delay for time-based payloads
 	Prefix       string   // --prefix: prepended to every payload
 	Suffix       string   // --suffix: appended to every payload

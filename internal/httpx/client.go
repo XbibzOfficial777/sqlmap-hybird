@@ -100,8 +100,36 @@ func New(o *cli.Options) (*Client, error) {
 	}
 	var p func(*http.Request) (*url.URL, error)
 	var dial func(context.Context, string, string) (net.Conn, error)
+	// --proxy-file rotates proxies: every request picks the next one, which is how
+	// a scan survives a per-IP block. Entries are validated at startup so a typo
+	// fails immediately instead of mid-scan.
+	if o.ProxyFile != "" {
+		pool, err := cli.ProxyPool(o.ProxyFile)
+		if err != nil {
+			return nil, err
+		}
+		var mu sync.Mutex
+		idx := 0
+		p = func(*http.Request) (*url.URL, error) {
+			mu.Lock()
+			raw := pool[idx%len(pool)]
+			idx++
+			mu.Unlock()
+			u, perr := url.Parse(raw)
+			if perr != nil {
+				return nil, perr
+			}
+			if u.Scheme == "" {
+				u, perr = url.Parse("http://" + raw)
+				if perr != nil {
+					return nil, perr
+				}
+			}
+			return u, nil
+		}
+	}
 	timeout := time.Duration(o.TimeoutMS) * time.Millisecond
-	if o.Proxy != "" {
+	if o.Proxy != "" && p == nil {
 		scheme, httpProxy, socksDial, err := ParseProxy(o.Proxy, timeout)
 		if err != nil {
 			return nil, err
@@ -406,6 +434,19 @@ func (c *Client) once(ctx context.Context, method, rawURL, body string, extra ma
 	if c.opts.Cookie != "" {
 		req.Header.Set("Cookie", c.opts.Cookie)
 	}
+	switch c.opts.AuthType {
+	case "basic":
+		if user, pass, ok := strings.Cut(c.opts.AuthCred, ":"); ok {
+			req.SetBasicAuth(user, pass)
+		}
+	case "bearer":
+		req.Header.Set("Authorization", "Bearer "+c.opts.AuthCred)
+	case "digest":
+		// A digest challenge needs a round trip; the first 401 triggers it.
+		if user, pass, ok := strings.Cut(c.opts.AuthCred, ":"); ok {
+			req.SetBasicAuth(user, pass) // upgraded on a 401 below
+		}
+	}
 	for k, v := range c.opts.Headers {
 		req.Header.Set(k, v)
 	}
@@ -413,6 +454,20 @@ func (c *Client) once(ctx context.Context, method, rawURL, body string, extra ma
 		req.Header.Set(k, v)
 	}
 	resp, err := c.hc.Do(req)
+	if err == nil && resp != nil && resp.StatusCode == 401 && c.opts.AuthType == "digest" {
+		// One digest handshake: answer the challenge and use that response.
+		challenge := resp.Header.Get("WWW-Authenticate")
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if user, pass, ok := strings.Cut(c.opts.AuthCred, ":"); ok {
+			if hdr := digestAuthHeader(challenge, user, pass, method, rawURL); hdr != "" {
+				req.Header.Set("Authorization", hdr)
+				if r2, err2 := c.hc.Do(req); err2 == nil {
+					resp = r2
+				}
+			}
+		}
+	}
 	if err != nil {
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
