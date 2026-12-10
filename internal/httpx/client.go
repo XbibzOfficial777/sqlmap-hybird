@@ -48,6 +48,27 @@ type Response struct {
 	Delayed bool
 }
 
+// TrafficRecord is one exchange as the recorder sees it. Kept in this package so
+// the recorder hook does not make httpx depend on the report writer.
+type TrafficRecord struct {
+	Method  string
+	URL     string
+	Headers map[string]string
+	Body    string
+	Status  int
+	Length  int
+	Elapsed time.Duration
+	Error   string
+}
+
+// SetRecorder installs a hook that receives every exchange (`--traffic-file`).
+// It must be set before the scan starts; a nil hook disables recording.
+func (c *Client) SetRecorder(fn func(TrafficRecord)) {
+	c.mu.Lock()
+	c.recorder = fn
+	c.mu.Unlock()
+}
+
 // Client wraps a pooled http.Client plus pacing and retry policy.
 type Client struct {
 	hc       *http.Client
@@ -60,6 +81,7 @@ type Client struct {
 	errs     int64
 	safeTick int64
 	rng      *rand.Rand
+	recorder func(TrafficRecord)
 }
 
 var userAgents = []string{
@@ -222,6 +244,7 @@ func (c *Client) Do(ctx context.Context, method, rawURL string, body string, ext
 		}
 		if err == nil {
 			resp.Elapsed = time.Since(start)
+			c.record(method, rawURL, body, extra, resp)
 			if code := c.opts.AbortCode; code != 0 && resp.Status == code {
 				// --abort-code: the server told us to stop (usually a WAF block).
 				return &Response{URL: rawURL, Status: resp.Status, Err: fmt.Errorf("abort code %d returned", code), Elapsed: resp.Elapsed}
@@ -264,6 +287,29 @@ func (c *Client) Do(ctx context.Context, method, rawURL string, body string, ext
 type retryAfter struct{ d time.Duration }
 
 func (r retryAfter) Error() string { return "rate limited" }
+
+// record hands one exchange to the recorder, if any.
+func (c *Client) record(method, rawURL, body string, extra map[string]string, r *Response) {
+	c.mu.Lock()
+	fn := c.recorder
+	c.mu.Unlock()
+	if fn == nil || r == nil {
+		return
+	}
+	h := map[string]string{}
+	for k, v := range c.opts.Headers {
+		h[k] = v
+	}
+	for k, v := range extra {
+		h[k] = v
+	}
+	rec := TrafficRecord{Method: method, URL: rawURL, Body: body, Headers: h,
+		Status: r.Status, Length: r.Len, Elapsed: r.Elapsed}
+	if r.Err != nil {
+		rec.Error = r.Err.Error()
+	}
+	fn(rec)
+}
 
 func containsInt(list []int, n int) bool {
 	for _, v := range list {

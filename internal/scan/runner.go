@@ -22,6 +22,7 @@ import (
 	"github.com/xqlmap/xqlmap/internal/kernel"
 	"github.com/xqlmap/xqlmap/internal/logx"
 	"github.com/xqlmap/xqlmap/internal/osx"
+	"github.com/xqlmap/xqlmap/internal/report"
 	"github.com/xqlmap/xqlmap/internal/shell"
 	"github.com/xqlmap/xqlmap/internal/spider"
 	"github.com/xqlmap/xqlmap/internal/sqlo"
@@ -158,6 +159,29 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		}
 	}
 
+	// --traffic-file: every exchange of the run is logged, so it can be replayed
+	// with -r later. Opened before detection so a crash still leaves the trail.
+	var traffic *report.TrafficFile
+	if path := r.Opts.Raw["traffic-file"]; path != "" {
+		tf, err := report.OpenTraffic(path)
+		if err != nil {
+			return nil, err
+		}
+		traffic = tf
+		defer func() {
+			if err := traffic.Close(); err != nil {
+				r.Log.Warnf("traffic file: %v", err)
+			}
+		}()
+		r.HTTP.SetRecorder(func(rec httpx.TrafficRecord) {
+			traffic.Record(report.TrafficRecord{
+				Method: rec.Method, URL: rec.URL, Headers: rec.Headers, Body: rec.Body,
+				Status: rec.Status, Length: rec.Length,
+				ElapsedMS: rec.Elapsed.Milliseconds(), Error: rec.Error,
+			})
+		})
+	}
+
 	// ---- stage 3: detection on every candidate
 	eng := detect.New(r.Log, r.HTTP, r.Opts)
 	eng.Chain = chain
@@ -201,6 +225,22 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 			en := &enum.Enumerator{Log: r.Log, HTTP: r.HTTP, Opts: r.Opts, Target: t}
 			if e, err := en.Run(ctx, best); err == nil {
 				rep.Enumerated = append(rep.Enumerated, *e)
+				if format := r.Opts.Raw["dump-format"]; format != "" || r.Opts.Raw["dump-file"] != "" ||
+					r.Opts.OutputDir != "" {
+					path, werr := report.WriteDump(e, r.Opts.OutputDir, time.Now().Format("20060102-150405"),
+						report.DumpOptions{
+							Format:  format,
+							Delim:   r.Opts.Raw["csv-del"],
+							Charset: r.Opts.Raw["charset"],
+							Out:     r.Opts.Raw["dump-file"],
+						})
+					if werr != nil {
+						r.Log.Warnf("dump: %v", werr)
+					} else {
+						r.Log.Infof("dump written to %s", path)
+						rep.Stats["dump_file"] = path
+					}
+				}
 			} else {
 				r.Log.Warnf("enumeration: %v", err)
 			}
