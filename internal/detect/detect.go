@@ -18,6 +18,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -564,21 +565,26 @@ func (e *Engine) timed(ctx context.Context, t *target.Target, p target.Point) {
 		return
 	}
 	delayMs := 5000.0
+	// Warm up first: on a cold runner the very first request pays connection
+	// setup and would otherwise be mistaken for an already-slow server.
+	if r := e.fire(ctx, t, p, p.Value); r.Err != nil {
+		return
+	}
 	var baseline []float64
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 5; i++ {
 		r := e.fire(ctx, t, p, p.Value)
 		if r.Err != nil || r.Delayed {
 			return
 		}
 		baseline = append(baseline, float64(r.Elapsed.Milliseconds()))
 	}
-	baseMean := 0.0
-	for _, b := range baseline {
-		baseMean += b
-	}
-	baseMean /= float64(len(baseline))
-	// A server that is already slow cannot give a trustworthy timing signal.
-	if baseMean > 1500 {
+	// Use the median, not the mean: one jittery sample must not decide whether
+	// the target can be timed at all (this is what made the signal flaky on
+	// shared CI runners).
+	baseMean := median(baseline)
+	// A server that is slower than the injected delay cannot give a trustworthy
+	// timing signal. The threshold is relative to the delay for that reason.
+	if baseMean > delayMs*1.2 {
 		return
 	}
 
@@ -596,7 +602,9 @@ func (e *Engine) timed(ctx context.Context, t *target.Target, p target.Point) {
 				break
 			}
 			delayed = append(delayed, float64(r.Elapsed.Milliseconds()))
-			if r.Delayed || r.Elapsed >= time.Duration(delayMs*0.55)*time.Millisecond {
+			// Judge each probe against the target's own baseline, so a target
+			// that answers in 8ms and one that answers in 300ms both work.
+			if r.Delayed || float64(r.Elapsed.Milliseconds()) >= baseMean+delayMs*0.55 {
 				hits++
 			}
 		}
@@ -619,6 +627,15 @@ func (e *Engine) timed(ctx context.Context, t *target.Target, p target.Point) {
 			return
 		}
 	}
+}
+
+func median(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	c := append([]float64(nil), v...)
+	sort.Float64s(c)
+	return c[len(c)/2]
 }
 
 // ---------------------------------------------------------------- helpers

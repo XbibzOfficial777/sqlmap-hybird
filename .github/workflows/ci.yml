@@ -97,6 +97,10 @@ jobs:
       # The integration tests build and drive the vulnerable local target; they
       # are the only proof that each technique still fires end to end.
       - name: integration tests
+        # A little latency jitter on the local target keeps the timing tests
+        # honest: a runner is never as quiet as a laptop.
+        env:
+          TEST_TARGET_JITTER_MS: "80"
         run: go test -tags integration ./internal/scan/ -v -timeout 10m
       - name: build
         run: |

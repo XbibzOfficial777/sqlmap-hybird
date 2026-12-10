@@ -15,6 +15,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"math/rand"
 	"net"
 	"net/http"
 	"os"
@@ -64,7 +65,18 @@ func page(title, body string) string {
 <div class="footer">(c) 2026 Acme Shop — all rights reserved</div></body></html>`, title, body)
 }
 
+// jitter adds the small, random latency real HTTP back ends have. Without it a
+// detection test passes on a fast laptop and flakes on a shared CI runner.
+func jitter() {
+	if v := os.Getenv("TEST_TARGET_JITTER_MS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			time.Sleep(time.Duration(rand.Intn(n)) * time.Millisecond)
+		}
+	}
+}
+
 func product(w http.ResponseWriter, r *http.Request) {
+	jitter()
 	id := r.URL.Query().Get("id")
 	if id == "" {
 		id = "1"
