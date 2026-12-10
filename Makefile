@@ -60,6 +60,7 @@ lint:
 	@test -z "$$(gofmt -l . )" || (gofmt -l . ; echo "gofmt needed"; exit 1)
 	cd $(KERNEL_DIR) && cargo fmt --check
 	go run ./scripts/gocheck
+	./scripts/check-repo-hygiene.sh
 
 lint-full: lint
 	cd $(KERNEL_DIR) && cargo clippy --all-targets -- -D warnings

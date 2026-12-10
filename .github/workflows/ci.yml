@@ -28,6 +28,8 @@ jobs:
         run: test -z "$(gofmt -l . )"
       - name: vet + structural checks
         run: go run ./scripts/gocheck
+      - name: repository hygiene (no >20 MB blobs, no tracked build products)
+        run: ./scripts/check-repo-hygiene.sh
       - name: shellcheck (if available)
         run: |
           if command -v shellcheck >/dev/null; then

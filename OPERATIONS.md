@@ -118,6 +118,24 @@ and in the session file.
 
 ---
 
+## 6b. Publishing (for maintainers)
+
+```bash
+make lint                        # incl. check-repo-hygiene.sh
+git push origin main             # CI: lint · clippy · kernel · go · no-cgo · cross · smoke
+git tag v3.1.1 && git push --tags   # release workflow builds + verifies + uploads
+```
+
+`scripts/check-repo-hygiene.sh` blocks the two mistakes that are expensive after
+the fact: a build product committed (the 65 MB kernel archive reached history
+once) and any blob over 20 MB. It runs in `make lint` and in CI.
+
+Continuous usage notes:
+
+* `gh` credentials live in `~/.gh-config` and a private copy in `.deploy/`
+  (git-ignored). After a workspace reset run `./scripts/restore-gh-auth.sh`.
+* Never commit `.deploy/` — the hygiene check fails if you do.
+
 ## 7. Upgrades and rollback
 
 ```bash
