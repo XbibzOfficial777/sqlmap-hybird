@@ -22,7 +22,19 @@
   <a href="#中文">中文</a> ·
   <a href="OPERATIONS.md">Operations</a> ·
   <a href="ARCHITECTURE.md">Architecture</a> ·
-  <a href="MIGRATION.md">Migration report</a>
+  <a href="MIGRATION.md">Migration report</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="SUPPORT.md">Support</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="LAUNCH.md">Launch plan</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/XbibzOfficial777/sqlmap-hybird/issues/new?template=bug_report.yml&labels=bug"><img alt="Report a bug" src="https://img.shields.io/badge/report-a%20bug-d73a4a?style=flat-square"></a>
+  <a href="https://github.com/XbibzOfficial777/sqlmap-hybird/issues/new?template=feature_request.yml&labels=enhancement"><img alt="Request a feature" src="https://img.shields.io/badge/request-a%20feature-a2eeef?style=flat-square"></a>
+  <a href="https://github.com/XbibzOfficial777/sqlmap-hybird/discussions"><img alt="Discussions" src="https://img.shields.io/badge/ask-a%20question-6e6e6e?style=flat-square"></a>
+  <br>
+  <sub>Issues, PRs and discussions are answered in <b>English</b>, <b>Bahasa Indonesia</b> and <b>中文</b> — write in whichever you prefer.</sub>
 </p>
 
 <p align="center">
@@ -37,6 +49,48 @@ Rust kernel      ── tamper · blind inference · WAF fingerprint · param ra
 
 > **Authorised testing only.** Every example below assumes a system you own or
 > have written permission to test. See [Legal](#legal).
+
+---
+
+## Feedback · Masukan · 反馈
+
+<table>
+<tr><th>English</th><th>Bahasa Indonesia</th><th>中文</th></tr>
+<tr valign="top"><td>
+
+Something broken → **[Bug report](https://github.com/XbibzOfficial777/sqlmap-hybird/issues/new?template=bug_report.yml)**
+Missing capability → **[Feature request](https://github.com/XbibzOfficial777/sqlmap-hybird/issues/new?template=feature_request.yml)**
+A question → **[Discussions](https://github.com/XbibzOfficial777/sqlmap-hybird/discussions)**
+A vulnerability in xqlmap itself → **[private advisory](https://github.com/XbibzOfficial777/sqlmap-hybird/security/advisories/new)**
+How to build and send a PR → **[CONTRIBUTING.md](CONTRIBUTING.md)**
+
+Every issue form has a language selector: pick English, Bahasa Indonesia or 中文
+and answer in that language. You get a reply in the same one.
+
+</td><td>
+
+Ada yang rusak → **[Laporan bug](https://github.com/XbibzOfficial777/sqlmap-hybird/issues/new?template=bug_report.yml)**
+Fitur belum ada → **[Permintaan fitur](https://github.com/XbibzOfficial777/sqlmap-hybird/issues/new?template=feature_request.yml)**
+Mau bertanya → **[Diskusi](https://github.com/XbibzOfficial777/sqlmap-hybird/discussions)**
+Kerentanan di xqlmap sendiri → **[advisory privat](https://github.com/XbibzOfficial777/sqlmap-hybird/security/advisories/new)**
+Cara build dan kirim PR → **[CONTRIBUTING.md](CONTRIBUTING.md)**
+
+Setiap formulir issue punya pilihan bahasa: pilih Inggris, Indonesia, atau 中文
+lalu jawab dengan bahasa itu. Balasannya akan memakai bahasa yang sama.
+
+</td><td>
+
+发现故障 → **[缺陷报告](https://github.com/XbibzOfficial777/sqlmap-hybird/issues/new?template=bug_report.yml)**
+缺少功能 → **[功能请求](https://github.com/XbibzOfficial777/sqlmap-hybird/issues/new?template=feature_request.yml)**
+想问问题 → **[讨论区](https://github.com/XbibzOfficial777/sqlmap-hybird/discussions)**
+xqlmap 自身的漏洞 → **[私密 advisory](https://github.com/XbibzOfficial777/sqlmap-hybird/security/advisories/new)**
+如何构建与提交 PR → **[CONTRIBUTING.md](CONTRIBUTING.md)**
+
+每个 issue 表单都有语言选项：选 English、Bahasa Indonesia 或中文，用该语言填写，
+回复也会使用同一种语言。
+
+</td></tr>
+</table>
 
 ---
 
@@ -570,5 +624,5 @@ report: [`MIGRATION.md`](MIGRATION.md) · operations runbook:
 
 `xqlmap` is a derivative work of [sqlmap](https://sqlmap.org) (GPLv2) and is
 therefore licensed **GPLv2** — see [`LICENSE`](LICENSE) and
-[`LICENSE-GPL2`](LICENSE-GPL2). Recoded-feature origin:
+[`LICENSE`](LICENSE). Recoded-feature origin:
 [XbibzOfficial777/sqlmap-xbibz](https://github.com/XbibzOfficial777/sqlmap-xbibz).

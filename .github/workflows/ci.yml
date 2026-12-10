@@ -38,6 +38,41 @@ jobs:
             echo "shellcheck not installed, skipping"
           fi
 
+  # The files a visitor meets before any code: contributing guide, conduct,
+  # security policy, issue forms, PR template. Cheap to check, embarrassing when
+  # broken, and only half the value if a translation silently disappears.
+  community:
+    name: Community files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: install PyYAML
+        run: python3 -m pip install --quiet PyYAML
+      - name: community hygiene
+        run: ./scripts/check-community.sh
+      - name: workflow syntax
+        run: |
+          python3 - <<'PY'
+          import glob, sys, yaml
+          ok = True
+          for f in glob.glob(".github/workflows/*.yml"):
+              try:
+                  doc = yaml.safe_load(open(f))
+              except Exception as e:
+                  print(f"{f}: {e}"); ok = False; continue
+              if "jobs" not in doc:
+                  print(f"{f}: no jobs"); ok = False
+          sys.exit(0 if ok else 1)
+          PY
+      - name: CODEOWNERS covers the review-critical paths
+        run: |
+          for path in /internal/detect/ /internal/osx/ /kernel/ /.github/workflows/; do
+            grep -q -- "$path" .github/CODEOWNERS || { echo "CODEOWNERS misses $path"; exit 1; }
+          done
+          echo "CODEOWNERS: ok"
+
   # clippy needs a kernel build and peaks above 2 GB; it gets its own job so it
   # cannot starve the test jobs on a constrained runner.
   clippy:

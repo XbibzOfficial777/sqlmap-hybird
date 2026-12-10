@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "💬 Question / Diskusi / 提问"
+    url: https://github.com/XbibzOfficial777/sqlmap-hybird/discussions
+    about: "How do I…? Ask in English, Bahasa Indonesia or 中文. / Tanya dalam bahasa apa pun dari ketiganya. / 三种语言都可以提问。"
+  - name: "🔐 Report a security issue privately / Lapor kerentanan secara privat / 私密报告安全问题"
+    url: https://github.com/XbibzOfficial777/sqlmap-hybird/security/advisories/new
+    about: "Do not open a public issue for a vulnerability in xqlmap. / Jangan buka issue publik untuk kerentanan di xqlmap. / 本项目的漏洞请勿开公开 issue。"
+  - name: "📖 Contributing guide"
+    url: https://github.com/XbibzOfficial777/sqlmap-hybird/blob/main/CONTRIBUTING.md
+    about: "Setup, standards, and how to add a flag. / Setup, standar, dan cara menambah flag. / 上手、规范与新增旗标的方法。"

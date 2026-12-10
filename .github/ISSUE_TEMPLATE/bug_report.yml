@@ -1,0 +1,118 @@
+name: "🐞 Bug report · Laporan bug · 缺陷报告"
+description: "Something is broken. / Ada yang rusak. / 有东西坏了。"
+title: "[bug] "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Choose your language / Pilih bahasa / 选择语言**
+        Write in whichever of the three you are comfortable with. Every form below
+        is bilingual — fill the lines that match your choice and leave the rest.
+        Tulis dalam bahasa yang paling nyaman. Formulir di bawah dwibahasa — isi
+        baris sesuai pilihanmu, sisanya biarkan. 用你最顺手的语言填写即可，下面每一项都是
+        多语言的，只填对应行就好。
+
+        Before you file: please try the latest release, and check whether
+        `PARITY.md` already documents the flag you are using. A flag that is listed
+        as wired but does nothing is exactly the kind of bug we want to hear about.
+
+  - type: dropdown
+    id: language
+    attributes:
+      label: "Language used in this report · Bahasa laporan · 报告语言"
+      options:
+        - English
+        - Bahasa Indonesia
+        - 中文
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: "What happened · Apa yang terjadi · 发生了什么"
+      description: "Expected vs actual. / Harapan vs kenyataan. / 期望结果与实际结果。"
+      placeholder: |
+        EN: I ran `xqlmap -u ... --dbs` and expected ..., but got ...
+        ID: Saya menjalankan `xqlmap -u ... --dbs` dan mengharapkan ..., tetapi ...
+        ZH: 我执行了 `xqlmap -u ... --dbs`，期望……，实际……。
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: "Exact command line · Baris perintah persis · 完整命令行"
+      description: "Redact secrets. / Sunting rahasia. / 请涂抹密钥。"
+      render: shell
+      placeholder: "xqlmap -u 'http://127.0.0.1:8080/vuln.php?id=1' --batch -v 3"
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: "Output / log · Keluaran / log · 输出与日志"
+      description: "Use -v 3 if you can. / Sebisa mungkin pakai -v 3. / 尽可能加上 -v 3。"
+      render: shell
+
+  - type: input
+    id: version
+    attributes:
+      label: "Version · Versi · 版本"
+      description: "`xqlmap --version` output, plus `go version` and `rustc --version`."
+      placeholder: "xqlmap 3.1.0 · go1.24.0 linux/amd64 · rustc 1.85.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: "Platform · Platform · 平台"
+      options:
+        - Linux (x86_64)
+        - Linux (arm64)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows
+        - Termux / Android
+        - Other (say so below)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: build
+    attributes:
+      label: "Build · Build · 构建方式"
+      description: "Which binary are you running?"
+      options:
+        - Release binary (downloaded from Releases)
+        - Built from source with the Rust kernel (make build)
+        - Built with -tags nocgo (no kernel)
+        - "go run ./cmd/xqlmap"
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: target
+    attributes:
+      label: "Target type · Jenis target · 目标类型"
+      description: |
+        What kind of target? A local test server (`internal/testserver/`), your own
+        lab, or an authorised engagement? **Do not paste credentials or a live
+        third-party URL.** / Target seperti apa? Jangan tempel kredensial atau URL
+        pihak ketiga yang masih hidup. / 目标是什么类型？请不要粘贴凭据或他人正在运行的地址。
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: "Before submitting · Sebelum mengirim · 提交前确认"
+      options:
+        - label: "I am testing a system I own or have written permission to test. · Saya menguji sistem milik saya atau yang sudah saya dapat izin tertulis. · 我测试的是自己拥有或已获书面授权的系统。"
+          required: true
+        - label: "This is not a third-party site's vulnerability. · Ini bukan kerentanan situs pihak ketiga. · 这不是第三方站点的漏洞。"
+          required: true
+        - label: "I searched existing issues. · Saya sudah mencari issue yang ada. · 我已搜索过现有 issue。"
+          required: true

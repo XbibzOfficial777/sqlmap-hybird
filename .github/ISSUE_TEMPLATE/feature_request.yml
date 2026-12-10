@@ -1,0 +1,58 @@
+name: "✨ Feature request · Permintaan fitur · 功能请求"
+description: "Ask for capability that is missing. / Minta kemampuan yang belum ada. / 请求缺失的能力。"
+title: "[feat] "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Write in English, Bahasa Indonesia or 中文 — whichever you prefer.**
+        The project's promise is *full parity* with sqlmap and sqlmap-xbibz. If the
+        feature already exists upstream, say which flag it is: a documented flag
+        that is accepted but does nothing is a bug, and this is the fastest way to
+        get it fixed.
+
+  - type: dropdown
+    id: language
+    attributes:
+      label: "Language used in this report · Bahasa laporan · 报告语言"
+      options: [English, Bahasa Indonesia, 中文]
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: "The problem · Masalahnya · 你想解决的问题"
+      description: "What are you trying to do that you cannot do today? / Apa yang ingin kamu lakukan tapi belum bisa? / 你想做但现在做不到的事是什么？"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Proposed solution · Usulan solusi · 建议方案"
+      description: "A flag, a behaviour, a message. / Flag, perilaku, atau pesan. / 旗标、行为或提示信息。"
+
+  - type: input
+    id: upstream
+    attributes:
+      label: "Upstream equivalent · Padanan di upstream · 上游对应项"
+      description: "The sqlmap / sqlmap-xbibz flag or behaviour this mirrors, if any."
+      placeholder: "--example-flag"
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "Alternatives you tried · Alternatif yang dicoba · 你试过的替代方案"
+      description: "Pipelines, wrappers, other tools. / Pipeline, wrapper, alat lain. / 流水线、包装脚本、其他工具。"
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: "Before submitting · Sebelum mengirim · 提交前确认"
+      options:
+        - label: "I searched existing issues and PARITY.md. · Saya sudah mencari di issue dan PARITY.md. · 我已搜索现有 issue 和 PARITY.md。"
+          required: true
+        - label: "This request is for authorised testing only. · Permintaan ini hanya untuk pengujian yang sah. · 该请求仅用于授权测试。"
+          required: true

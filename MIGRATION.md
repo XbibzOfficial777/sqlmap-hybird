@@ -245,6 +245,6 @@ is exactly where an unattended escalation would hide.
 ## 7. License compliance
 
 sqlmap is GPLv2; xqlmap is a derivative work and is therefore distributed under
-**GPLv2** (`LICENSE`, `LICENSE-GPL2` preserves the upstream text). The original
+**GPLv2** (`LICENSE`, with the upstream GPL-2.0 text appended verbatim). The original
 author's recoded layer is credited in `README.md`. If you redistribute binaries,
 the source must accompany them.

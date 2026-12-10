@@ -1,0 +1,41 @@
+# CODEOWNERS — who is asked to review what.
+#
+# Rules are evaluated bottom-up: the last matching pattern wins, so keep the
+# broad default at the top and the narrow overrides below it.
+#
+#   /path/pattern   @owner
+#
+# Everything falls back to the maintainer.
+
+*                                   @XbibzOfficial777
+
+# Kernel: the Rust half. A change here affects every technique, so it always
+# needs a maintainer review.
+/kernel/                            @XbibzOfficial777
+/kernel/src/tamper/                 @XbibzOfficial777
+
+# Detection and extraction pipeline: the part that decides "this is injectable".
+/internal/detect/                   @XbibzOfficial777
+/internal/enum/                     @XbibzOfficial777
+/internal/kernel/                   @XbibzOfficial777
+
+# Command execution is gated and destructive; two-eyes only.
+/internal/osx/                      @XbibzOfficial777
+
+# CLI surface and the parity claim. PARITY.md and flags_gen.go must move together.
+/internal/cli/                      @XbibzOfficial777
+/PARITY.md                          @XbibzOfficial777
+/scripts/gen-flags.py               @XbibzOfficial777
+
+# Supply chain and release: changing this can ship a binary to every user.
+/.github/workflows/                 @XbibzOfficial777
+/.goreleaser.yaml                   @XbibzOfficial777
+/install.sh                         @XbibzOfficial777
+/go.mod                             @XbibzOfficial777
+/kernel/Cargo.toml                  @XbibzOfficial777
+
+# Community files are reviewable by anyone trusted with triage.
+/.github/ISSUE_TEMPLATE/            @XbibzOfficial777
+/CODE_OF_CONDUCT.md                 @XbibzOfficial777
+/CONTRIBUTING.md                    @XbibzOfficial777
+/SECURITY.md                        @XbibzOfficial777
