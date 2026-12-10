@@ -85,7 +85,7 @@ fn recase(word: &str, mode: &str, idx: usize) -> String {
             .chars()
             .enumerate()
             .map(|(i, c)| {
-                if (i + word.len() * idx) % 2 == 0 {
+                if (i + word.len() * idx) & 1 == 0 {
                     c.to_ascii_uppercase()
                 } else {
                     c.to_ascii_lowercase()
@@ -93,7 +93,7 @@ fn recase(word: &str, mode: &str, idx: usize) -> String {
             })
             .collect(),
         "alternate" => {
-            if idx % 2 == 0 {
+            if (idx & 1) == 0 {
                 word.to_ascii_uppercase()
             } else {
                 word.to_ascii_lowercase()

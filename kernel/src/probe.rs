@@ -61,6 +61,11 @@ pub struct ProbeResult {
 /// `xk_probe_matrix(json)` → list of boundary specs the caller should fire.
 /// Input: `{"param_value":"1","param":"id"}` — returns concrete true/false URLs
 /// fragments ready to be substituted by the Go request layer.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_probe_matrix(input: *const c_char) -> *mut c_char {
     let s = match crate::tamper::cstr(input) {
@@ -98,6 +103,11 @@ pub unsafe extern "C" fn xk_probe_matrix(input: *const c_char) -> *mut c_char {
 
 /// `xk_probe_verdict(json)` → which boundaries are injectable.
 /// Input: `{"results":[{tag,status,len,body_hash,elapsed_ms,error}],"len_tolerance":32}`
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_probe_verdict(input: *const c_char) -> *mut c_char {
     let s = match crate::tamper::cstr(input) {
@@ -140,7 +150,7 @@ pub unsafe extern "C" fn xk_probe_verdict(input: *const c_char) -> *mut c_char {
             verdicts.push(json!({"tag": tag, "injectable": false, "reason": "request error"}));
             continue;
         }
-        let len_diff = (t.len as i64 - f.len as i64).abs() as usize;
+        let len_diff = (t.len as i64 - f.len as i64).unsigned_abs() as usize;
         let hash_diff = t.body_hash != f.body_hash;
         let status_diff = t.status != f.status;
         let injectable = (len_diff > tol && hash_diff) || status_diff;
@@ -167,6 +177,11 @@ pub unsafe extern "C" fn xk_probe_verdict(input: *const c_char) -> *mut c_char {
 
 /// `xk_diff(json)` — similarity between two response bodies (used for
 /// page-stability checks and content-based false-positive filtering).
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_diff(input: *const c_char) -> *mut c_char {
     let s = match crate::tamper::cstr(input) {

@@ -5,7 +5,7 @@
 //!
 //!     cargo test --release --test perf -- --nocapture
 use std::time::Instant;
-use xqlmap_kernel::{param, probe, tamper, waf};
+use xqlmap_kernel::{probe, tamper, waf};
 
 const PAYLOADS: [&str; 6] = [
     "1 UNION SELECT 1,2,3",

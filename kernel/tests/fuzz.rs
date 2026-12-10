@@ -130,7 +130,7 @@ fn random_bytes(rng: &mut Rng) -> String {
 
 #[test]
 fn p1_no_panics_on_random_input() {
-    let mut rng = Rng(0xC0FFEE_1234);
+    let mut rng = Rng(0x00C0_FFEE_1234);
     for i in 0..3000 {
         let sql = if i % 2 == 0 {
             random_sql(&mut rng)
@@ -351,7 +351,7 @@ fn p7_extraction_alphabet_ascends() {
         "alphabet must be strictly ascending"
     );
     // a correct extractor must recover every member through bisection alone
-    for want in [b'a', b'A', b'0', b' ', b'~', b'\\'] {
+    for want in *b"aA0 ~\\" {
         let mut lo = 0usize;
         let mut hi = a.len();
         while lo < hi {

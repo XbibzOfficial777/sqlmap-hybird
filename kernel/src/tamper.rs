@@ -47,10 +47,21 @@ fn d_strength() -> u8 {
     5
 }
 
+/// Build a rule. The op list is reordered longest-pattern-first so a short
+/// pattern can never nibble a piece of a longer one (otherwise
+/// `overlongutf8more`'s `%C0%A7` would be rewritten out of `%C0%A7%C0%A0`).
+fn longest_first<T: std::fmt::Display>(a: T, b: T) -> (String, String) {
+    (a.to_string(), b.to_string())
+}
+fn order_ops(mut ops: Vec<(String, String)>) -> Vec<(String, String)> {
+    ops.sort_by_key(|(a, _)| std::cmp::Reverse(a.len()));
+    ops
+}
+
 macro_rules! rule {
     ($n:expr, $d:expr, $s:expr, [$(($a:expr, $b:expr)),+ $(,)?]) => {
         Rule { name: $n.to_string(), description: $d.to_string(),
-               ops: vec![$(($a.to_string(), $b.to_string())),+],
+               ops: order_ops(vec![$(longest_first($a, $b)),+]),
                precondition: Precondition::Always, strength: $s, regex: false }
     };
 }
@@ -504,6 +515,11 @@ pub extern "C" fn xk_tamper_list() -> *mut c_char {
 
 /// `xk_tamper_apply(json) -> {"payload":"..."}` | `{"error":"..."}`
 /// input: `{"payload":"...","chain":["space2comment","randomcase"]}`
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_tamper_apply(input: *const c_char) -> *mut c_char {
     let s = match cstr(input) {
@@ -538,6 +554,13 @@ pub unsafe extern "C" fn xk_tamper_apply(input: *const c_char) -> *mut c_char {
 
 /// `xk_tamper_escalate(ctx, json)` — walk the ladder, emitting a `test` event
 /// per stage so the Go side can run the actual request and vote.
+/// # Safety
+///
+/// `ctx` must be a pointer returned by this library's context constructor (or
+/// null, which is rejected with an error JSON) and must not be used
+/// concurrently from two threads. `input` must be a NUL-terminated UTF-8 C
+/// string valid for the duration of the call; the return value is owned by the
+/// caller and must be released with [`xk_free`].
 #[no_mangle]
 pub unsafe extern "C" fn xk_tamper_escalate(ctx: *mut Ctx, input: *const c_char) -> *mut c_char {
     if ctx.is_null() {
@@ -581,6 +604,11 @@ pub unsafe extern "C" fn xk_tamper_escalate(ctx: *mut Ctx, input: *const c_char)
 }
 
 /// `xk_tamper_import(json) -> {"rule":{...}}` — parse a Python tamper file.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_tamper_import(input: *const c_char) -> *mut c_char {
     let s = match cstr(input) {
@@ -610,6 +638,11 @@ pub(crate) unsafe fn cstr(p: *const c_char) -> Option<String> {
 
 /// `xk_tamper_register(json)` — add imported rules to the runtime registry.
 /// Input: `{"rules":[{"name":...,"ops":[[a,b]],"regex":false}]}` or a single rule.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_tamper_register(input: *const c_char) -> *mut c_char {
     let s = match cstr(input) {

@@ -19,6 +19,11 @@ unsafe fn cstr_input(input: *const c_char) -> Option<String> {
 }
 
 /// `xk_sql_lex(json)` → tokens with kinds and byte spans.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_sql_lex(input: *const c_char) -> *mut c_char {
     let s = match cstr_input(input) {
@@ -45,6 +50,11 @@ pub unsafe extern "C" fn xk_sql_lex(input: *const c_char) -> *mut c_char {
 }
 
 /// `xk_sql_parse(json)` → statement tree, arity, tables, columns.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_sql_parse(input: *const c_char) -> *mut c_char {
     let s = match cstr_input(input) {
@@ -62,7 +72,9 @@ pub unsafe extern "C" fn xk_sql_parse(input: *const c_char) -> *mut c_char {
     match parser::parse(&i.sql) {
         Ok(parser::Statement::Select(sel)) => {
             let mut cols = Vec::new();
-            sel.where_.as_ref().map(|w| w.columns(&mut cols));
+            if let Some(w) = sel.where_.as_ref() {
+                w.columns(&mut cols);
+            }
             to_ret(
                 json!({
                     "ok": true,
@@ -97,6 +109,11 @@ pub unsafe extern "C" fn xk_sql_parse(input: *const c_char) -> *mut c_char {
 }
 
 /// `xk_sql_rewrite(json)` → structurally rewritten payload.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_sql_rewrite(input: *const c_char) -> *mut c_char {
     let s = match cstr_input(input) {
@@ -119,6 +136,11 @@ pub unsafe extern "C" fn xk_sql_rewrite(input: *const c_char) -> *mut c_char {
 }
 
 /// `xk_sql_payloads(json)` → generated payload set for a DBMS + risk level.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_sql_payloads(input: *const c_char) -> *mut c_char {
     let s = match cstr_input(input) {
@@ -153,6 +175,11 @@ pub unsafe extern "C" fn xk_sql_payloads(input: *const c_char) -> *mut c_char {
 }
 
 /// `xk_sql_fingerprint(json)` → DBMS/version from free text.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_sql_fingerprint(input: *const c_char) -> *mut c_char {
     let s = match cstr_input(input) {
@@ -178,6 +205,11 @@ pub unsafe extern "C" fn xk_sql_fingerprint(input: *const c_char) -> *mut c_char
 ///
 /// `authorized` must come from an explicit user acknowledgement; without it the
 /// plan carries no SQL at all.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_os_plan(input: *const c_char) -> *mut c_char {
     let s = match cstr_input(input) {
@@ -221,6 +253,11 @@ pub unsafe extern "C" fn xk_os_plan(input: *const c_char) -> *mut c_char {
 }
 
 /// `xk_os_capability(json)` — what a dialect can do, without building a plan.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_os_capability(input: *const c_char) -> *mut c_char {
     let s = match cstr_input(input) {
@@ -249,6 +286,11 @@ pub unsafe extern "C" fn xk_os_capability(input: *const c_char) -> *mut c_char {
 }
 
 /// `xk_sql_shell_expr(json)` → the expression the shell should bisect.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_sql_shell_expr(input: *const c_char) -> *mut c_char {
     let s = match cstr_input(input) {
@@ -300,6 +342,11 @@ pub extern "C" fn xk_sql_dialects() -> *mut c_char {
 }
 
 /// `xk_sql_normalize_dialect(json)` → canonical dialect name + support flag.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_sql_normalize_dialect(input: *const c_char) -> *mut c_char {
     let s = match cstr_input(input) {
@@ -325,6 +372,11 @@ pub unsafe extern "C" fn xk_sql_normalize_dialect(input: *const c_char) -> *mut 
 }
 
 /// `xk_sql_union_align(json)` → column list / order-by ladder.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_sql_union_align(input: *const c_char) -> *mut c_char {
     let s = match cstr_input(input) {
@@ -358,6 +410,11 @@ pub unsafe extern "C" fn xk_sql_union_align(input: *const c_char) -> *mut c_char
 }
 
 /// `xk_sql_metadata(json)` → dialect-correct enumeration query.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_sql_metadata(input: *const c_char) -> *mut c_char {
     let s = match cstr_input(input) {

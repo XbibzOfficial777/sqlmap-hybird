@@ -74,7 +74,7 @@ fn waf_detects_cloudflare_from_headers() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["detected"], true);
     assert_eq!(v["waf"]["name"], "Cloudflare");
-    assert!(v["waf"]["bypass"].as_array().unwrap().len() >= 1);
+    assert!(!v["waf"]["bypass"].as_array().unwrap().is_empty());
 }
 
 #[test]

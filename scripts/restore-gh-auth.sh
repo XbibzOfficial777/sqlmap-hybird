@@ -19,7 +19,12 @@ check() {
     GH_CONFIG_DIR="$GH_HOME" "$GH_BIN" auth status 2>&1 | sed -n '2p'
     return 0
   fi
-  echo "gh: NOT authenticated" >&2
+  if [[ ! -x "$GH_BIN" ]]; then
+    echo "gh: binary missing — reinstall: gh_get $GH_VERSION" >&2
+    echo "credentials are saved and intact ($SAVED)" >&2
+  else
+    echo "gh: NOT authenticated" >&2
+  fi
   return 1
 }
 

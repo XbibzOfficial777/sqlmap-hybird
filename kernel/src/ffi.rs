@@ -79,6 +79,10 @@ pub fn to_ret(s: String) -> *mut c_char {
     Box::into_raw(boxed) as *mut c_char
 }
 
+/// # Safety
+///
+/// `p` must be either null or a pointer previously returned by one of this
+/// library's `-> *mut c_char` functions, and must not be freed twice.
 #[no_mangle]
 pub unsafe extern "C" fn xk_free(p: *mut c_char) {
     if p.is_null() {

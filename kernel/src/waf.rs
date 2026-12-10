@@ -334,6 +334,11 @@ pub fn layer_scan(r: &Resp, layer: &str, min_conf: u8) -> Vec<WafMatch> {
 
 /// `xk_waf_fingerprint(json)` → `{"detected":bool,"waf":{...},"matches":[...]}`.
 /// Input: `{"responses":[{url,status,headers,body}],"min_confidence":40}`
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_waf_fingerprint(input: *const c_char) -> *mut c_char {
     let s = match crate::tamper::cstr(input) {
@@ -358,7 +363,7 @@ pub unsafe extern "C" fn xk_waf_fingerprint(input: *const c_char) -> *mut c_char
         h.extend(b);
         all.extend(h);
     }
-    all.sort_by(|a, b| b.confidence.cmp(&a.confidence));
+    all.sort_by_key(|r| std::cmp::Reverse(r.confidence));
     let top = all.first().cloned();
     to_ret(
         json!({

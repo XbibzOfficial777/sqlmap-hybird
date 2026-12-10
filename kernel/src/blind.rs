@@ -75,6 +75,14 @@ where
 /// Extract up to `max_len` characters. `render(i, cmp, ch) -> payload` is
 /// supplied by the caller as a JSON template engine on the Go side; here we
 /// only emit the comparison plan and consume the oracle answers.
+///
+/// # Safety
+///
+/// `ctx` must be a pointer returned by this library's context constructor (or
+/// null, which is rejected with an error JSON) and must not be used
+/// concurrently from two threads. `input` must be a NUL-terminated UTF-8 C
+/// string valid for the duration of the call; the return value is owned by the
+/// caller and must be released with [`xk_free`].
 #[no_mangle]
 pub unsafe extern "C" fn xk_blind_extract(ctx: *mut Ctx, input: *const c_char) -> *mut c_char {
     if ctx.is_null() {
@@ -181,6 +189,13 @@ pub unsafe extern "C" fn xk_blind_extract(ctx: *mut Ctx, input: *const c_char) -
 /// joined with a newline by the SQL (e.g. `GROUP_CONCAT(col SEPARATOR 0x0a)`).
 /// Newline is used because it cannot appear inside a row value, so no in-band
 /// delimiter is required.
+/// # Safety
+///
+/// `ctx` must be a pointer returned by this library's context constructor (or
+/// null, which is rejected with an error JSON) and must not be used
+/// concurrently from two threads. `input` must be a NUL-terminated UTF-8 C
+/// string valid for the duration of the call; the return value is owned by the
+/// caller and must be released with [`xk_free`].
 #[no_mangle]
 pub unsafe extern "C" fn xk_blind_cells(ctx: *mut Ctx, input: *const c_char) -> *mut c_char {
     if ctx.is_null() {
@@ -275,6 +290,11 @@ pub unsafe extern "C" fn xk_blind_cells(ctx: *mut Ctx, input: *const c_char) -> 
 /// Statistical timing oracle helper: given sample sets decide whether a
 /// delay is real (used by time-based blind). Implements a Welch t-test without
 /// pulling a stats crate.
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_time_oracle(input: *const c_char) -> *mut c_char {
     let s = match crate::tamper::cstr(input) {

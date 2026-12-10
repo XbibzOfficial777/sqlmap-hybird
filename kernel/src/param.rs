@@ -113,7 +113,11 @@ fn classify(param: &str) -> (u8, Option<String>) {
     if pl == "id" || pl == "_id" {
         return (75, Some("id param".into()));
     }
-    if HIGH.iter().any(|h| pl == *h) {
+    // `contains()` would be cleaner but needs `str::as_str` on a `&str`
+    // receiver, which is still unstable on our MSRV, so keep the iterator.
+    #[allow(clippy::manual_contains)]
+    let high_exact = HIGH.iter().any(|h| pl == *h);
+    if high_exact {
         return (60, Some("high-value param".into()));
     }
     if HIGH.iter().any(|h| pl.ends_with(h) || pl.starts_with(h)) {
@@ -142,6 +146,11 @@ fn split_url(u: &str) -> Option<(String, String, String, BTreeMap<String, String
 
 /// `xk_param_discover(json)` → `{"candidates":[...],"stats":{...}}`
 /// Input: `{"urls":["..."],"min_score":20,"max":500,"dedupe_shape":true}`
+/// # Safety
+///
+/// `input` must be a NUL-terminated UTF-8 C string that stays valid for the
+/// duration of the call. The returned pointer is owned by the caller and must
+/// be released with [`xk_free`]; it must not be passed to `free(3)`.
 #[no_mangle]
 pub unsafe extern "C" fn xk_param_discover(input: *const c_char) -> *mut c_char {
     let s = match crate::tamper::cstr(input) {

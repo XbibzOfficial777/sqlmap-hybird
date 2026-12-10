@@ -258,9 +258,7 @@ impl Parser {
                     name.push('.');
                     name.push_str(&self.bump().text);
                 }
-                let alias = if self.eat_kw("AS") {
-                    Some(self.bump().text)
-                } else if self.peek().kind == Kind::Ident {
+                let alias = if self.eat_kw("AS") || self.peek().kind == Kind::Ident {
                     Some(self.bump().text)
                 } else {
                     None
@@ -368,11 +366,7 @@ impl Parser {
     /// Precedence-climbing expression parser.
     fn expr(&mut self, min_prec: u8) -> Result<Expr, String> {
         let mut lhs = self.unary()?;
-        loop {
-            let (op, prec) = match self.binop() {
-                Some(v) => v,
-                None => break,
-            };
+        while let Some((op, prec)) = self.binop() {
             if prec < min_prec {
                 break;
             }
@@ -537,6 +531,13 @@ impl Parser {
     }
 
     fn primary(&mut self) -> Result<Expr, String> {
+        self.primary_inner()
+    }
+
+    /// Each arm returns; the early returns keep the token-cursor bumps close to
+    /// the kind that owns them, which reads better than a match on a value.
+    #[allow(clippy::needless_return)]
+    fn primary_inner(&mut self) -> Result<Expr, String> {
         let t = self.peek().clone();
         match t.kind {
             Kind::Punct if t.text == "(" => {

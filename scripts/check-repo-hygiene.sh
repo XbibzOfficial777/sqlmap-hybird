@@ -29,7 +29,7 @@ if [[ -n "$big" ]]; then
 fi
 
 # 3) no credential files may be tracked
-if git ls-files | grep -qE '(^|/).(netrc|git-credentials)$|hosts.yml$|(^|/).deploy/'; then
+if git ls-files | grep -qE '(^|/)\.(netrc|git-credentials)$|hosts\.yml$|(^|/)\.deploy/'; then
   echo "a credential file is tracked (see .gitignore: .deploy/)" >&2
   fail=1
 fi
