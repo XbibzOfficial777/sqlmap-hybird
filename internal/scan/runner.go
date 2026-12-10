@@ -71,6 +71,30 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	defer r.HTTP.Close()
 
 	targets := r.Opts.Targets()
+	if r.Opts.BulkErr != nil {
+		return nil, r.Opts.BulkErr
+	}
+	// -r/--request-file describes the whole request (method, body, headers,
+	// cookies), so it replaces the individual -u/-d/-H/-C flags instead of
+	// competing with them.
+	if rf := r.Opts.Raw["request-file"]; rf != "" {
+		req, err := target.ParseRequestFile(rf)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range req.Headers {
+			if _, exists := r.Opts.Headers[k]; !exists {
+				r.Opts.Headers[k] = v
+			}
+		}
+		r.Opts.Method = req.Method
+		r.Opts.Data = req.Body
+		if req.Cookie != "" && r.Opts.Cookie == "" {
+			r.Opts.Cookie = req.Cookie
+		}
+		targets = append([]string{req.URL}, targets...)
+		r.Log.Debugf("request file %s: %s %s", rf, req.Method, req.URL)
+	}
 	rep.Targets = targets
 	if len(targets) == 0 && !r.Opts.Spider {
 		return nil, errors.New("no targets to scan")
@@ -137,6 +161,14 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	// ---- stage 3: detection on every candidate
 	eng := detect.New(r.Log, r.HTTP, r.Opts)
 	eng.Chain = chain
+	if r.Opts.SecondURL != "" {
+		// The secondary page gets its own client: it must see the payload, not
+		// the primary target's cookies.
+		if h2, err := httpx.New(r.Opts); err == nil {
+			eng.Second = h2
+			defer h2.Close()
+		}
+	}
 	seen := map[string]bool{}
 	for _, raw := range targets {
 		if seen[raw] {
@@ -144,6 +176,9 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		}
 		seen[raw] = true
 		t, err := target.Parse(raw, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, r.Opts.Param, r.Opts.Skip)
+		if err == nil {
+			err = t.WithParamExclude(r.Opts.ParamExclude)
+		}
 		if err != nil {
 			r.Log.Debugf("skip %s: %v", raw, err)
 			continue

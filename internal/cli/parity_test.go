@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,8 @@ func TestEveryUpstreamParameterParses(t *testing.T) {
 				arg = "--technique=B"
 			case "timeout":
 				arg = "--timeout=15000"
+			case "abort-code", "ignore-code", "retry-on":
+				arg = "--" + f.name + "=404"
 			}
 		}
 		// --batch is omitted: the os-* flags are gated in batch mode on purpose,
@@ -154,5 +157,48 @@ func TestAliasesResolveToTheSameField(t *testing.T) {
 	}
 	if !o.EnumDBS || !o.EnumTables || !o.EnumColumns || !o.Dump {
 		t.Fatalf("aliases did not reach the enumerator fields: %+v", o)
+	}
+}
+
+func TestBulkFileBecomesTargets(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/targets.txt"
+	body := "# comment\n\nhttp://127.0.0.1:1/a?id=1\n  https://127.0.0.1:1/b?id=2  \n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o, err := Parse([]string{"-u", "http://127.0.0.1:1/seed?id=0", "-m", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := o.Targets()
+	if len(got) != 3 {
+		t.Fatalf("expected seed + 2 bulk targets, got %v", got)
+	}
+	if got[1] != "http://127.0.0.1:1/a?id=1" || got[2] != "https://127.0.0.1:1/b?id=2" {
+		t.Errorf("bulk targets = %v", got)
+	}
+
+	missing, _ := Parse([]string{"-u", "http://127.0.0.1:1/x", "-m", dir + "/nope.txt"})
+	_ = missing.Targets()
+	if missing.BulkErr == nil {
+		t.Fatal("an unreadable --bulk-file must be reported, not ignored")
+	}
+}
+
+func TestLogFileExtractsEveryURL(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/proxy.log"
+	body := "GET http://127.0.0.1:1/a?id=1 HTTP/1.1\nPOST https://127.0.0.1:1/login HTTP/1.1\nGET http://127.0.0.1:1/a?id=1 HTTP/1.1\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o, err := Parse([]string{"-l", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := o.Targets()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 distinct URLs, got %v", got)
 	}
 }

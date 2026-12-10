@@ -222,6 +222,17 @@ func (c *Client) Do(ctx context.Context, method, rawURL string, body string, ext
 		}
 		if err == nil {
 			resp.Elapsed = time.Since(start)
+			if code := c.opts.AbortCode; code != 0 && resp.Status == code {
+				// --abort-code: the server told us to stop (usually a WAF block).
+				return &Response{URL: rawURL, Status: resp.Status, Err: fmt.Errorf("abort code %d returned", code), Elapsed: resp.Elapsed}
+			}
+			if len(c.opts.IgnoreCodes) > 0 && containsInt(c.opts.IgnoreCodes, resp.Status) {
+				// --ignore-code: the status is expected; keep the body as if 200.
+				resp.Status = http.StatusOK
+			}
+			if c.opts.AbortOnEmpty && resp.Len == 0 {
+				return &Response{URL: rawURL, Status: resp.Status, Err: errors.New("empty body (--abort-on-empty)"), Elapsed: resp.Elapsed}
+			}
 			return resp
 		}
 		lastErr = err
@@ -233,6 +244,16 @@ func (c *Client) Do(ctx context.Context, method, rawURL string, body string, ext
 				return &Response{URL: rawURL, Err: ctx.Err(), Elapsed: time.Since(start)}
 			}
 		}
+		if c.opts.IgnoreTO {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				break
+			}
+		}
+		if len(c.opts.RetryOn) > 0 && resp != nil && containsInt(c.opts.RetryOn, resp.Status) {
+			// --retry-on: this status is worth another attempt.
+			continue
+		}
 		if !retryable(err) {
 			break
 		}
@@ -243,6 +264,15 @@ func (c *Client) Do(ctx context.Context, method, rawURL string, body string, ext
 type retryAfter struct{ d time.Duration }
 
 func (r retryAfter) Error() string { return "rate limited" }
+
+func containsInt(list []int, n int) bool {
+	for _, v := range list {
+		if v == n {
+			return true
+		}
+	}
+	return false
+}
 
 func retryable(err error) bool {
 	if err == nil {
@@ -302,6 +332,16 @@ func (c *Client) once(ctx context.Context, method, rawURL, body string, extra ma
 		// --host rewrites the Host header without touching the dial address: the
 		// classic way to reach a virtual host through an IP.
 		req.Host = c.opts.Host
+	}
+	if c.opts.KeepAlive {
+		req.Header.Set("Connection", "keep-alive")
+	}
+	if c.opts.NullConn {
+		// --null-connection: tell the server we only want the status line. A
+		// server that honours it answers faster, which is what makes blind
+		// extraction cheaper.
+		req.Header.Set("Accept-Encoding", "identity")
+		req.Header.Set("Range", "bytes=0-0")
 	}
 	if c.opts.Referer != "" {
 		req.Header.Set("Referer", c.opts.Referer)

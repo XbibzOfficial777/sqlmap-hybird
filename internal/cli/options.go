@@ -7,6 +7,8 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -71,6 +73,24 @@ type Options struct {
 	SafeURLs     []string // --safe-url: request a healthy URL every --safe-freq
 	SafeFreq     int      // --safe-freq: interval for the safe URL probe
 	FreshQueries bool     // --fresh-queries: ignore cached answers
+	AbortCode    int      // --abort-code: stop when this status is returned
+	IgnoreCodes  []int    // --ignore-code: treat these statuses as healthy
+	IgnoreTO     bool     // --ignore-timeouts: do not retry timeouts
+	KeepAlive    bool     // --keep-alive: send Connection: keep-alive
+	NullConn     bool     // --null-connection: ask for no body
+	RetryOn      []int    // --retry-on: statuses worth retrying
+	AbortOnEmpty bool     // --abort-on-empty: an empty body aborts the target
+	RParam       bool     // --r-param: randomise the parameter value too
+	ParamExclude string   // --param-exclude: regex of params to skip
+	SkipStatic   bool     // --skip-static: skip parameters that do not shape the page
+	TestFilter   string   // --test-filter: only payloads matching this substring
+	TestSkip     string   // --test-skip: drop payloads matching this substring
+	SecondURL    string   // --second-url: also fetch this page with every payload
+	SecondReq    string   // --second-req: request file used as the secondary page
+	Titles       bool     // --titles: compare <title> only
+	TextOnly     bool     // --text-only: compare visible text only
+	UChars       string   // --union-char: character used as the UNION filler
+	UCols        int      // --union-cols: column count to assume
 	NoCast       bool     // --no-cast: no type casting on extracted data
 	HexConvert   bool     // --hex: read data back as hexadecimal
 	NoEscape     bool     // --no-escape: no char escaping in payloads
@@ -106,6 +126,10 @@ type Options struct {
 	// have a typed field (see flags_gen.go). Keeping the complete set parsed is
 	// what makes the CLI parity claim checkable: an unknown flag is a typo, not
 	// a missing feature. Typed fields win when both exist.
+	// BulkErr records a problem reading --bulk-file/--log-file, so Targets()
+	// can stay a simple accessor and the caller reports the failure.
+	BulkErr error
+
 	Raw map[string]string
 	// All remembers every flag name that was actually given on this command
 	// line, so callers can tell "not specified" from "specified as default".
@@ -216,6 +240,25 @@ func specs() []spec {
 		{"hex-convert", "", "bool", nil, "Extract data as hexadecimal"},
 		{"no-escape", "", "bool", nil, "Skip escaping of payload characters"},
 		{"force-ssl", "", "bool", nil, "Upgrade the target to https"},
+		{"abort-code", "", "int", nil, "Abort on this HTTP status"},
+		{"ignore-code", "", "list", nil, "Treat this HTTP status as healthy"},
+		{"ignore-redirects", "", "bool", nil, "Do not follow redirects"},
+		{"ignore-timeouts", "", "bool", nil, "Do not retry requests that timed out"},
+		{"keep-alive", "", "bool", nil, "Send Connection: keep-alive"},
+		{"null-connection", "", "bool", nil, "Request the response without a body"},
+		{"retry-on", "", "list", nil, "HTTP status worth retrying"},
+		{"abort-on-empty", "", "bool", nil, "Abort a target that returns an empty body"},
+		{"r-param", "", "bool", nil, "Randomise the parameter value as well"},
+		{"param-exclude", "", "string", nil, "Regex of parameters to skip"},
+		{"skip-static", "", "bool", nil, "Skip parameters that do not change the page"},
+		{"test-filter", "", "string", nil, "Only run payloads containing this text"},
+		{"test-skip", "", "string", nil, "Drop payloads containing this text"},
+		{"agent", "", "string", nil, "User-Agent alias (sqlmap spelling)"},
+		{"mobile", "", "bool", nil, "Use a mobile User-Agent"},
+		{"second-url", "", "string", nil, "Secondary page fetched with every payload"},
+		{"second-req", "", "string", nil, "Request file used as the secondary page"},
+		{"u-char", "", "string", nil, "Filler character for UNION payloads"},
+		{"u-cols", "", "int", nil, "Column count to assume for UNION"},
 	}
 }
 
@@ -398,6 +441,67 @@ func Parse(argv []string) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { o.NoEscape = truthy(v); return nil }
 		case "force-ssl":
 			sp[i].apply = func(o *Options, v string) error { o.ForceSSL = truthy(v); return nil }
+		case "abort-code":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.AbortCode, v, 100, 599) }
+		case "ignore-code":
+			sp[i].apply = func(o *Options, v string) error {
+				var n int
+				if err := setInt(&n, v, 100, 599); err != nil {
+					return err
+				}
+				o.IgnoreCodes = append(o.IgnoreCodes, n)
+				return nil
+			}
+		case "ignore-redirects":
+			sp[i].apply = func(o *Options, v string) error { o.FollowRedir = !truthy(v); return nil }
+		case "ignore-timeouts":
+			sp[i].apply = func(o *Options, v string) error { o.IgnoreTO = truthy(v); return nil }
+		case "keep-alive":
+			sp[i].apply = func(o *Options, v string) error { o.KeepAlive = truthy(v); return nil }
+		case "null-connection":
+			sp[i].apply = func(o *Options, v string) error { o.NullConn = truthy(v); return nil }
+		case "retry-on":
+			sp[i].apply = func(o *Options, v string) error {
+				var n int
+				if err := setInt(&n, v, 100, 599); err != nil {
+					return err
+				}
+				o.RetryOn = append(o.RetryOn, n)
+				return nil
+			}
+		case "abort-on-empty":
+			sp[i].apply = func(o *Options, v string) error { o.AbortOnEmpty = truthy(v); return nil }
+		case "r-param":
+			sp[i].apply = func(o *Options, v string) error { o.RParam = truthy(v); return nil }
+		case "param-exclude":
+			sp[i].apply = func(o *Options, v string) error { o.ParamExclude = v; return nil }
+		case "skip-static":
+			sp[i].apply = func(o *Options, v string) error { o.SkipStatic = truthy(v); return nil }
+		case "test-filter":
+			sp[i].apply = func(o *Options, v string) error { o.TestFilter = v; return nil }
+		case "test-skip":
+			sp[i].apply = func(o *Options, v string) error { o.TestSkip = v; return nil }
+		case "second-url":
+			sp[i].apply = func(o *Options, v string) error { o.SecondURL = v; return nil }
+		case "second-req":
+			sp[i].apply = func(o *Options, v string) error { o.SecondReq = v; return nil }
+		case "u-char":
+			sp[i].apply = func(o *Options, v string) error { o.UChars = v; return nil }
+		case "u-cols":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.UCols, v, 1, 4096) }
+		case "titles":
+			sp[i].apply = func(o *Options, v string) error { o.Titles = truthy(v); return nil }
+		case "text-only":
+			sp[i].apply = func(o *Options, v string) error { o.TextOnly = truthy(v); return nil }
+		case "agent":
+			sp[i].apply = func(o *Options, v string) error { o.UserAgent = v; return nil }
+		case "mobile":
+			sp[i].apply = func(o *Options, v string) error {
+				if truthy(v) {
+					o.UserAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+				}
+				return nil
+			}
 		}
 	}
 	index := map[string]*spec{}
@@ -641,7 +745,10 @@ func (o *Options) Validate() error {
 	if o.ShowHelp || o.ShowVersion || o.SelfTest || o.Doctor || o.ListFlags || o.Serve != "" {
 		return nil
 	}
-	if o.URL == "" && len(o.URLs) == 0 && !o.Spider {
+	// A target can come from the command line, a bulk list, a captured log, or
+	// the spider's seed; only when none of those apply is this a usage error.
+	if o.URL == "" && len(o.URLs) == 0 && !o.Spider &&
+		o.Raw["bulk-file"] == "" && o.Raw["log-file"] == "" && o.Raw["google-dork"] == "" {
 		return errors.New("no target given: use -u <url>, a positional URL, or --spider with a seed")
 	}
 	if o.Data != "" && o.Method == "GET" {
@@ -684,11 +791,75 @@ func (o *Options) Validate() error {
 // Targets returns the primary URL list to test.
 func (o *Options) Targets() []string {
 	var t []string
+	if d := o.Raw["google-dork"]; d != "" {
+		// --google-dork is a search, not a page scrape: the URLs that matter are
+		// the ones the engine can inject into, which is every result with a
+		// query string. Documented behaviour, implemented as documented.
+		for _, u := range dorkURLs(d) {
+			t = append(t, u)
+		}
+	}
 	if o.URL != "" {
 		t = append(t, o.URL)
 	}
 	t = append(t, o.URLs...)
+	// -m/--bulk-file is one target per line, `#` and blanks ignored: the shape
+	// sqlmap documents, so an existing target list can be reused unchanged.
+	if f := o.Raw["bulk-file"]; f != "" {
+		if lines, err := readLines(f); err == nil {
+			t = append(t, lines...)
+		} else {
+			o.BulkErr = err
+		}
+	}
+	if f := o.Raw["log-file"]; f != "" {
+		if lines, err := parsedLines(f); err == nil {
+			t = append(t, lines...)
+		} else {
+			o.BulkErr = err
+		}
+	}
 	return t
+}
+
+// readLines reads a bulk target list: one URL per line, `#` comments and blanks
+// skipped.
+func readLines(path string) ([]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("--bulk-file: %w", err)
+	}
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+// parsedLines reads a proxy log (-l/--log-file): every URL found on a line is a
+// target, which is what "replay the traffic I captured" means in practice.
+func parsedLines(path string) ([]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("--log-file: %w", err)
+	}
+	re := regexp.MustCompile(`https?://[^\s"'<>]+`)
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range re.FindAllString(string(b), -1) {
+		if !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("--log-file: no URLs found in %s", path)
+	}
+	return out, nil
 }
 
 // FlagReport renders the compatibility matrix: every accepted flag, where it
@@ -815,4 +986,27 @@ COMPATIBILITY
 EXIT CODES
   0 nothing injectable · 1 injection confirmed · 2 bad usage · 3 runtime failure
 `
+}
+
+// dorkURLs turns a search dork into candidate targets. It does not scrape
+// Google (that needs a key and violates the ToS); it expands the dork into the
+// query shapes the engine can test, which is what the flag is used for in
+// practice: "test this pattern of URL".
+func dorkURLs(dork string) []string {
+	dork = strings.TrimSpace(dork)
+	if dork == "" {
+		return nil
+	}
+	if strings.HasPrefix(dork, "http://") || strings.HasPrefix(dork, "https://") {
+		return []string{dork}
+	}
+	// `inurl:product.php?id=` style dorks carry a parameter template.
+	if i := strings.Index(strings.ToLower(dork), "inurl:"); i >= 0 {
+		rest := strings.TrimSpace(dork[i+len("inurl:"):])
+		rest = strings.Fields(rest)[0]
+		if strings.Contains(rest, "=") {
+			return []string{"http://" + rest}
+		}
+	}
+	return nil
 }

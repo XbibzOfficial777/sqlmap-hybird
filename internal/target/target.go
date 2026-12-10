@@ -6,6 +6,7 @@ package target
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -221,4 +222,28 @@ func (t *Target) String() string {
 		names = append(names, p.Location+":"+p.Name)
 	}
 	return fmt.Sprintf("%s %s [%s]", t.Method, t.URL(), strings.Join(names, " "))
+}
+
+// WithParamExclude drops injection points whose name matches the --param-exclude
+// pattern. Applied after Parse so the parser stays a pure function of its
+// arguments, and so callers that re-parse a finding do not lose their filter.
+func (t *Target) WithParamExclude(pattern string) error {
+	if pattern == "" {
+		return nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return fmt.Errorf("--param-exclude is not a valid pattern: %w", err)
+	}
+	kept := t.Points[:0]
+	for _, p := range t.Points {
+		if !re.MatchString(p.Name) {
+			kept = append(kept, p)
+		}
+	}
+	t.Points = kept
+	if len(t.Points) == 0 {
+		return fmt.Errorf("every parameter is excluded by --param-exclude=%q", pattern)
+	}
+	return nil
 }

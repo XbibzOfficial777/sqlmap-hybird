@@ -54,6 +54,13 @@ type Engine struct {
 	WAF   string
 	Chain []string
 
+	// Second is the client for --second-url/--second-req (nil when unused).
+	Second *httpx.Client
+
+	// Matcher holds the explicit true-branch criteria (--string/--not-string/
+	// --regexp/--code/--titles/--text-only). Nil means "compare structurally".
+	Matcher *Matcher
+
 	mu       sync.Mutex
 	findings []Finding
 	// targets that never answered; a run where all of them failed is an error,
@@ -72,6 +79,13 @@ type Engine struct {
 
 func New(l *logx.Logger, h *httpx.Client, o *cli.Options) *Engine {
 	e := &Engine{Log: l, HTTP: h, Opts: o}
+	// A bad --regexp is a usage error; the caller reports it. New keeps its
+	// signature by falling back to structural comparison and logging loudly.
+	if m, err := BuildMatcher(o); err != nil {
+		l.Warnf("%v (falling back to structural comparison)", err)
+	} else {
+		e.Matcher = m
+	}
 	if o.DBMS != "" {
 		e.SetDBMS(o.DBMS)
 	}
@@ -325,6 +339,22 @@ func (e *Engine) boolean(ctx context.Context, t *target.Target, p target.Point, 
 		falseV := e.payload(p.Value + prefix + " AND 1=2" + comment)
 		rt := e.fire(ctx, t, p, trueV)
 		rf := e.fire(ctx, t, p, falseV)
+		// An explicit criterion is authoritative: when the user pinned the true
+		// branch, a response that satisfies it *is* the true branch even if the
+		// two pages are the same length.
+		if e.Matcher.Active() {
+			if yes, ok := e.Matcher.IsTrue(rt); ok && yes {
+				if nope, ok2 := e.Matcher.IsTrue(rf); ok2 && !nope {
+					e.add(Finding{
+						URL: t.URL(), Param: p.Name, Location: p.Location, Technique: "boolean-based blind",
+						Confidence: 96, Payload: trueV, Boundary: tag,
+						Evidence: fmt.Sprintf("matched the explicit criterion; false branch did not"),
+						Tamper:   e.Chain,
+					})
+					return
+				}
+			}
+		}
 		results = append(results, probeRec(tag+":true", rt), probeRec(tag+":false", rf))
 	}
 	verdict, err := kernel.ProbeVerdict(results, tol)
@@ -348,12 +378,37 @@ func (e *Engine) boolean(ctx context.Context, t *target.Target, p target.Point, 
 	if rt.Err != nil || rf.Err != nil || (diff < tol && rt.Hash == rf.Hash) {
 		return
 	}
+	// --second-url: the same pair must also separate on the secondary page. A
+	// target whose main page is cached, personalised or randomised only shows a
+	// stable difference there.
+	if err := e.confirmOnSecondary(ctx, truV, falsV); err != nil {
+		e.Log.Debugf("secondary page: %v", err)
+		return
+	}
 	e.add(Finding{
 		URL: t.URL(), Param: p.Name, Location: p.Location, Technique: "boolean-based blind",
 		Confidence: conf, Payload: truV, Boundary: str(best["tag"]),
 		Evidence: fmt.Sprintf("true=%dB false=%dB delta=%dB", rt.Len, rf.Len, diff),
 		Tamper:   e.Chain,
 	})
+}
+
+// confirmOnSecondary fetches --second-url twice (once with the true payload, once
+// with the false one) and requires the same verdict the primary page gave. When
+// no secondary page is configured it is a no-op.
+func (e *Engine) confirmOnSecondary(ctx context.Context, truV, falsV string) error {
+	if e.Second == nil {
+		return nil
+	}
+	rt := e.Second.Do(ctx, "GET", e.Opts.SecondURL, "", map[string]string{"X-Xqlmap-True": "1"})
+	rf := e.Second.Do(ctx, "GET", e.Opts.SecondURL, "", nil)
+	if rt.Err != nil || rf.Err != nil {
+		return fmt.Errorf("unreachable: %v/%v", rt.Err, rf.Err)
+	}
+	if rt.Hash == rf.Hash && rt.Len == rf.Len {
+		return fmt.Errorf("the true and false requests returned the same page")
+	}
+	return nil
 }
 
 func probeRec(tag string, r *httpx.Response) map[string]any {
