@@ -191,7 +191,14 @@ build_from_source() {
     git clone --depth 1 "https://github.com/${REPO}.git" "$src"
   fi
 
-  ( cd "$src"
+  (
+    cd "$src"
+    # The build stamps VERSION into the binary, so the fallback below is what
+    # `--version` reports. Reading the checkout's VERSION file keeps a source
+    # install from claiming whichever release number happens to be in the script.
+    if [[ -z "${XQLMAP_VERSION:-}" ]] && [[ -f VERSION ]]; then
+      VERSION="$(tr -d '[:space:]' < VERSION)"
+    fi
     say "compiling Rust kernel"
     ( cd kernel && cargo build --release )
     install -d internal/kernel/native/linux/amd64
