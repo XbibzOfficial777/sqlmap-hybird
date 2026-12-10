@@ -10,6 +10,7 @@
 set -euo pipefail
 
 VERSION="${XQLMAP_VERSION:-3.1.0}"   # overridden by scripts/release.sh with the tag
+# Override with XQLMAP_REPO=<owner>/<repo> if you publish from a fork.
 REPO="${XQLMAP_REPO:-xqlmap/xqlmap}"
 PREFIX="${PREFIX:-$HOME/.local}"
 BINDIR="$PREFIX/bin"

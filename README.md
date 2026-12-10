@@ -50,7 +50,7 @@ the HTTP path — the kernel is a library, not a service.
 ### One line (Linux · macOS · Termux)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/xqlmap/xqlmap/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/<OWNER>/xqlmap/main/install.sh | bash
 ```
 
 The installer:
@@ -70,7 +70,7 @@ The installer:
 ### From source
 
 ```bash
-git clone https://github.com/xqlmap/xqlmap && cd xqlmap
+git clone https://github.com/<OWNER>/xqlmap && cd xqlmap
 make build                     # rust kernel -> go binary -> bin/xqlmap
 make test                      # cargo test + go test
 make integration               # end-to-end against a local vulnerable target
