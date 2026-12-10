@@ -302,9 +302,11 @@ func (r *Runner) runCommand(ctx context.Context, best detect.Finding) error {
 		return nil
 	}
 	// The acknowledgement gate. Unattended runs need the flag; interactive runs
-	// get one explicit question, defaulting to "no".
+	// get one explicit question, defaulting to "no". `--answers=...=yes` answers
+	// it in advance, which is what makes a scripted run possible without
+	// handing out blanket permission.
 	if !r.Opts.Authorized {
-		if !confirm(r.Log, t.URL(), best.Param) {
+		if !r.answeredYes("command") && !confirm(r.Log, t.URL(), best.Param) {
 			r.Log.Warnf("command execution declined; nothing was sent")
 			return nil
 		}
@@ -367,6 +369,21 @@ func (r *Runner) runCommand(ctx context.Context, best detect.Finding) error {
 }
 
 // confirm asks once, on a terminal, and defaults to "no" when unattended.
+// answeredYes reports whether --answers already approved this prompt. The value
+// is sqlmap's format: comma-separated `prompt=answer` pairs.
+func (r *Runner) answeredYes(prompt string) bool {
+	for _, pair := range strings.Split(r.Opts.Raw["answers"], ",") {
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(k), prompt) && strings.EqualFold(strings.TrimSpace(v), "yes") {
+			return true
+		}
+	}
+	return false
+}
+
 func confirm(l *logx.Logger, url, param string) bool {
 	if !stdinIsTerminal() {
 		l.Critf("refusing to run commands without --i-am-authorized in a non-interactive session")

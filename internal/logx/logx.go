@@ -30,6 +30,9 @@ type Logger struct {
 	Level   Level
 	JSON    bool
 	Verbose int
+	// Plain turns ANSI colour off even when stdout is a terminal
+	// (`--disable-coloring`).
+	Plain   bool
 	start   time.Time
 	Counter map[string]int
 }
@@ -65,7 +68,7 @@ func colorize(on bool, c, s string) string {
 }
 
 func (l *Logger) colored() bool {
-	return !l.JSON && os.Getenv("NO_COLOR") == ""
+	return !l.JSON && !l.Plain && os.Getenv("NO_COLOR") == ""
 }
 
 func (l *Logger) emit(level Level, tag, msg string, kv map[string]any) {

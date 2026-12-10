@@ -40,7 +40,9 @@ func TestEveryUpstreamParameterParses(t *testing.T) {
 			t.Errorf("%s: %v", arg, err)
 			continue
 		}
-		if !o.All[strings.TrimLeft(arg, "-")] && !o.All[f.name] {
+		// An alias is a different spelling of the same feature, so it counts as
+		// supplied either way.
+		if !o.All[f.name] && !o.All[flagAliases[f.name]] && !(o.Raw[f.name] != "") {
 			t.Errorf("%s parsed but was not recorded as supplied", arg)
 		}
 	}

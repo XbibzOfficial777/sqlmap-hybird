@@ -60,12 +60,37 @@ func installSignalPolicy() {
 // interruptHook lets the active run cancel its own context on the first signal.
 var interruptHook func()
 
+// rawTruthy reads a boolean from the compatibility store.
+func rawTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "0", "false", "no", "off":
+		return false
+	}
+	return true
+}
+
 func run(argv []string) int {
 	opts, err := cli.Parse(argv)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "xqlmap: %v\n\n", err)
 		fmt.Fprint(os.Stderr, cli.Help())
 		return exitUsage
+	}
+	// -c/--config-file is applied before anything reads the options: the file
+	// holds the settings of a run, and the command line wins where they overlap.
+	if cfg := opts.Raw["config-file"]; cfg != "" {
+		if err := opts.MergeConfig(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "xqlmap: %v\n", err)
+			return exitUsage
+		}
+	}
+	if cfg := opts.Raw["save-config"]; cfg != "" {
+		if err := opts.SaveConfig(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "xqlmap: --save-config: %v\n", err)
+			return exitUsage
+		}
+		fmt.Fprintf(os.Stderr, "xqlmap: configuration written to %s\n", cfg)
+		return 0
 	}
 	if opts.ShowHelp {
 		fmt.Print(cli.Help())
@@ -95,6 +120,9 @@ func run(argv []string) int {
 		level = logx.Debug
 	}
 	log := logx.New(level, opts.JSON, opts.Verbose)
+	if rawTruthy(opts.Raw["disable-coloring"]) || os.Getenv("NO_COLOR") != "" {
+		log.Plain = true
+	}
 
 	if opts.SelfTest {
 		return doSelfTest(log)

@@ -131,8 +131,13 @@ type Options struct {
 	BulkErr error
 
 	Raw map[string]string
+	// Argv is the command line this Options came from, kept so a config file can
+	// be merged under it without losing the original ordering.
+	Argv []string
 	// All remembers every flag name that was actually given on this command
 	// line, so callers can tell "not specified" from "specified as default".
+	// Short forms are recorded under their long name as well, so `All` is a set
+	// of features rather than of spellings.
 	All map[string]bool
 }
 
@@ -264,8 +269,13 @@ func specs() []spec {
 
 // Parse turns argv into Options. It is intentionally permissive: unknown flags
 // are an error (so typos fail loudly) but values may be `--flag=v` or `--flag v`.
-func Parse(argv []string) (*Options, error) {
+func Parse(argv []string) (*Options, error) { return parse(argv, false) }
+
+// parse is Parse with the option to skip target validation, which the config
+// loader needs: a saved configuration describes settings, not a target.
+func parse(argv []string, noTargetOK bool) (*Options, error) {
 	o := Defaults()
+	o.Argv = append([]string(nil), argv...)
 	sp := specs()
 	// Assign typed setters.
 	for i := range sp {
@@ -616,11 +626,17 @@ func Parse(argv []string) (*Options, error) {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		o.All[s.name] = true
-		o.All[strings.TrimLeft(name, "-")] = true
+		// Record the long name even when the short form was used, so callers can
+		// ask "did the user set --url?" regardless of how they spelled it.
+		if s.name != "" {
+			o.All[s.name] = true
+		}
 		i++
 	}
-	if err := o.Validate(); err != nil {
-		return o, err
+	if !noTargetOK {
+		if err := o.Validate(); err != nil {
+			return o, err
+		}
 	}
 	o.upgradeToSSL()
 	return o, nil
