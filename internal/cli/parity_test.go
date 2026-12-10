@@ -28,7 +28,8 @@ func TestEveryUpstreamParameterParses(t *testing.T) {
 			case "technique":
 				arg = "--technique=B"
 			case "timeout":
-				arg = "--timeout=15000"
+				// sqlmap's --timeout is in seconds.
+				arg = "--timeout=15"
 			case "abort-code", "ignore-code", "retry-on":
 				arg = "--" + f.name + "=404"
 			}
@@ -55,20 +56,27 @@ func TestEveryUpstreamParameterParses(t *testing.T) {
 }
 
 func TestShortFormsMatchUpstream(t *testing.T) {
+	// Upstream sqlmap spelling, verified against `sqlmap -hh`. This table used to
+	// encode the wrong map (-T as --technique, -C as --cookie, -t as --tamper),
+	// which is exactly the incompatibility it was meant to catch.
 	cases := map[string]string{
-		"-u": "url", "-d": "data", "-p": "param", "-m": "bulk-file", "-r": "request-file",
-		"-l": "log-file", "-g": "google-dork", "-c": "config-file", "-t": "tamper",
-		"-a": "agent", "-H": "header", "-C": "cookie", "-T": "technique", "-v": "verbose",
-		"-o": "output-dir", "-s": "sql-file", "-f": "fingerprint", "-z": "time-sec",
+		"-u": "url", "-d": "direct", "-p": "param", "-m": "bulk-file", "-r": "request-file",
+		"-l": "log-file", "-g": "google-dork", "-c": "config-file", "-t": "traffic-file",
+		"-A": "agent", "-H": "header", "-C": "col", "-T": "tbl", "-v": "verbose",
+		"-o": "optimize", "-s": "session-file", "-f": "fingerprint",
+		"-a": "get-all", "-D": "db", "-U": "user", "-X": "exclude", "-b": "get-banner",
 		"-h": "help",
+		// -z/--mnemonics is accepted upstream; xqlmap has no mnemonics table to
+		// print, and pretending otherwise would be the kind of claim this file
+		// exists to prevent. It is listed in PARITY.md as accepted only.
 	}
 	for short, want := range cases {
 		val := "1"
 		switch short {
 		case "-H":
 			val = "A: b"
-		case "-T":
-			val = "B"
+		case "-T", "-D", "-C", "-U":
+			val = "users"
 		}
 		o, err := Parse([]string{short, val, "--batch", "-u", "http://127.0.0.1/x"})
 		if err != nil {

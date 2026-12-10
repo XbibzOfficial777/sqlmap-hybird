@@ -153,6 +153,14 @@ func (e *Engine) SetDBMS(dbms string) {
 	e.mu.Unlock()
 }
 
+// ResolvedDBMS reports the dialect the engine actually fingerprinted, with no
+// MySQL fallback: callers that build SQL must know when nothing was proven.
+func (e *Engine) ResolvedDBMS() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.dbms
+}
+
 // DBMS reports the dialect in use, defaulting to MySQL.
 func (e *Engine) DBMS() string {
 	e.mu.Lock()
@@ -506,7 +514,7 @@ var errorSignatures = []errSig{
 	{"PostgreSQL", regexp.MustCompile(`(?i)pg_query\(\)|pg_exec\(\)|PostgreSQL.*ERROR|unterminated quoted string at or near`)},
 	{"MSSQL", regexp.MustCompile(`(?i)Microsoft OLE DB Provider for SQL Server|Unclosed quotation mark after the character string|Incorrect syntax near`)},
 	{"Oracle", regexp.MustCompile(`(?i)ORA-\d{4,5}|quoted string not properly terminated`)},
-	{"SQLite", regexp.MustCompile(`(?i)SQLite/JDBCDriver|SQLite\.Exception|sqlite3\.OperationalError|unrecognized token:`)},
+	{"SQLite", regexp.MustCompile(`(?i)SQLite/JDBCDriver|SQLite\.Exception|sqlite3\.OperationalError|unrecognized token:|no such function:|sql logic error`)},
 	{"DB2", regexp.MustCompile(`(?i)COM\.ibm\.db2|DB2 SQL error|SQLCODE=`)},
 	{"Firebird", regexp.MustCompile(`(?i)Dynamic SQL Error|conversion error from string`)},
 	{"Sybase", regexp.MustCompile(`(?i)Sybase message|Adaptive Server`)},

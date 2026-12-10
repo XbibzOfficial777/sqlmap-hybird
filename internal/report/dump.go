@@ -14,6 +14,27 @@ import (
 	"github.com/xqlmap/xqlmap/internal/enum"
 )
 
+// alreadyDumped reports whether a table section already holds exactly these
+// columns and rows.
+func alreadyDumped(tds []enum.TableDump, cols []string, rows [][]string) bool {
+	for _, td := range tds {
+		if len(td.Rows) != len(rows) || len(td.Columns) != len(cols) {
+			continue
+		}
+		same := true
+		for i := range cols {
+			if !strings.EqualFold(td.Columns[i], cols[i]) {
+				same = false
+				break
+			}
+		}
+		if same && len(rows) > 0 && len(td.Rows[0]) == len(rows[0]) {
+			return true
+		}
+	}
+	return false
+}
+
 // DumpOptions mirrors the flags that shape the dump.
 type DumpOptions struct {
 	Format  string // html | csv | json (default csv)
@@ -85,7 +106,17 @@ func writeCSV(e *enum.Enumeration, path, delim string) error {
 	// readable in a spreadsheet.
 	// `table` is the label row; every row inside a section is padded to the
 	// header width so a strict CSV reader does not trip over ragged rows.
+	var pending [][]string
+	flushPending := func() {
+		for _, r := range pending {
+			_ = w.Write(r)
+		}
+		pending = nil
+	}
 	section := func(table string, header []string, body [][]string) {
+		// The separator owed by the previous section lands here, before this
+		// section's own content, so the file never ends with a blank record.
+		flushPending()
 		width := len(header)
 		for _, r := range body {
 			if len(r) > width {
@@ -95,17 +126,29 @@ func writeCSV(e *enum.Enumeration, path, delim string) error {
 		if width < 2 {
 			width = 2
 		}
-		_ = w.Write(pad([]string{"table", table}, width))
+		// A label row only when there is a name to show: writing `table,,,` above
+		// a dump that obviously belongs to one table is noise in a spreadsheet
+		// and breaks `awk -F, 'NR>1'`.
+		if table != "" {
+			_ = w.Write(pad([]string{"table", table}, width))
+		}
 		_ = w.Write(pad(header, width))
 		for _, r := range body {
 			_ = w.Write(pad(r, width))
 		}
-		_ = w.Write(pad(nil, width))
+		// The blank separator only earns its line *between* sections: a trailing
+		// blank record is noise that every downstream parser has to strip.
+		if table != "" {
+			pending = [][]string{pad(nil, width)}
+		}
+
 	}
 	for _, td := range e.TablesDump {
 		section(td.Table, td.Columns, td.Rows)
 	}
-	if len(e.Rows) > 0 {
+	// A single-table dump is carried both as the table section above and as the
+	// bare Rows/Columns pair (the JSON report uses both). Emit it once.
+	if len(e.Rows) > 0 && !alreadyDumped(e.TablesDump, e.Columns, e.Rows) {
 		section("", e.Columns, e.Rows)
 	}
 	// The name lists are emitted with the same width as the table sections so a
@@ -113,9 +156,14 @@ func writeCSV(e *enum.Enumeration, path, delim string) error {
 	if len(e.Databases) > 0 {
 		section("databases", []string{"database"}, padRows(toRows(e.Databases), 2))
 	}
-	if len(e.Tables) > 0 && len(e.TablesDump) == 0 {
-		section("tables", []string{"table", "database"}, padRows(toRows(e.Tables), 2))
+	// Only when nothing was dumped: mixing a name list into a data file makes
+	// every downstream parser special-case it.
+	if len(e.Tables) > 0 && len(e.TablesDump) == 0 && len(e.Rows) == 0 && len(e.Databases) == 0 {
+		section("tables", []string{"table"}, padRows(toRows(e.Tables), 2))
 	}
+	// A separator is only owed *between* sections; pending is intentionally not
+	// flushed at EOF.
+	_ = flushPending
 	w.Flush()
 	return w.Error()
 }

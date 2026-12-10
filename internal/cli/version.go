@@ -6,7 +6,7 @@ package cli
 //
 // GoReleaser and the Makefile both do this, so `xqlmap --version` reports the
 // tag that was actually released instead of a hard-coded string.
-var Version = "3.2.0"
+var Version = "3.2.1"
 
 // BuildInfo identifies the build; set from -ldflags in release builds.
 var BuildInfo = "dev"

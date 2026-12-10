@@ -27,9 +27,11 @@ OUT = ROOT / "internal/cli/flags_gen.go"
 SHORT = {
     "url": "u", "data": "d", "param": "p", "bulkFile": "m", "requestFile": "r",
     "logFile": "l", "googleDork": "g", "configFile": "c", "tamper": "t",
-    "agent": "a", "header": "H", "cookie": "C", "technique": "T", "verbose": "v",
-    "outputDir": "o", "sqlFile": "s", "timeSec": "z", "fingerprint": "f", "help": "h",
-    "banner": "b",
+    "agent": "A", "header": "H", "direct": "d", "verbose": "v",
+    "outputDir": "o", "sessionFile": "s", "fingerprint": "f", "help": "h",
+    "banner": "b", "tbl": "T", "db": "D", "col": "C", "user": "U", "exclude": "X",
+    "trafficFile": "t", "optimize": "o", "getAll": "a", "mnemonics": "z",
+    # NB: --tamper has no short form upstream. -t is --traffic-file.
 }
 
 BOOL_HINTS = {

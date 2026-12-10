@@ -153,7 +153,12 @@ func product(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Boolean-based differential.
-	falseCond := strings.Contains(id, "AND 1=2") || strings.Contains(id, "AND 1=3")
+	// Parenthesised predicates count too: extraction wraps every condition
+	// (`AND (1=2)`), and a target that only understood the bare form left the
+	// oracle answering "true" forever — which is how a dump silently came back
+	// empty instead of failing.
+	falseCond := strings.Contains(id, "AND 1=2") || strings.Contains(id, "AND 1=3") ||
+		strings.Contains(id, "AND (1=2)") || strings.Contains(id, "AND (1=3)")
 	if falseCond {
 		fmt.Fprint(w, page("Products", `<p>No products found.</p>`))
 		return
@@ -230,18 +235,29 @@ func sysEval(cmd string) string {
 // reBlind matches the shell's oracle payload:
 //
 //	ASCII(SUBSTRING((<expr>),<pos>,1)) <= <code>
-var reBlind = regexp.MustCompile(`(?i)ASCII\(SUBSTRING\(((.+)),(\d+),(\d+)\)\)\s*<=\s*(\d+)`)
+var reBlind = regexp.MustCompile(`(?i)ASCII\(SUBSTRING\(((.+)),(\d+),(\d+)\)\)\s*(<=|=|>=|<|>)\s*(\d+)`)
+
+// oraclePage renders the target's real page for a boolean question: one product
+// when the predicate holds, an empty list when it does not. Both responses are
+// the same shape, so the scanner has to compare bodies, not just lengths.
+func oraclePage(hit bool) string {
+	if !hit {
+		return `<p>No products found.</p>`
+	}
+	return `<table class="products"><tr><td>Widget</td><td>9.99</td></tr></table>`
+}
 
 // blindEval answers the shell's boolean question against an in-memory table so
 // the interactive console can be tested against real behaviour.
 func blindEval(cond string) string {
 	m := reBlind.FindStringSubmatch(cond)
-	if len(m) != 6 {
+	if len(m) != 7 {
 		return ""
 	}
-	// m[1] = "(expr)" with wrapper parens, m[2] = inner, m[3] = start pos,
-	// m[4] = length, m[5] = character code
-	inner, posStr, lenStr, codeStr := m[2], m[3], m[4], m[5]
+	// m[2] = inner expression, m[3] = start, m[4] = length, m[5] = operator,
+	// m[6] = code. The operator matters: a target that answers "<=" but not "="
+	// silently loses the final equality step of every bisection.
+	inner, posStr, lenStr, opStr, codeStr := m[2], m[3], m[4], m[5], m[6]
 	var pos, ln, code int
 	if _, err := fmt.Sscanf(posStr, "%d", &pos); err != nil {
 		return ""
@@ -254,12 +270,23 @@ func blindEval(cond string) string {
 	}
 	val := evalScalar(sysEvalExpanded(inner))
 	if pos < 1 || pos > len(val) {
-		return "<p>no</p>"
+		return oraclePage(false)
 	}
-	if int(val[pos-1]) <= code {
-		return "<p>ok</p>"
+	got := int(val[pos-1])
+	hit := false
+	switch opStr {
+	case "<=":
+		hit = got <= code
+	case "<":
+		hit = got < code
+	case ">=":
+		hit = got >= code
+	case ">":
+		hit = got > code
+	case "=":
+		hit = got == code
 	}
-	return "<p>no</p>"
+	return oraclePage(hit)
 }
 
 // sysEvalExpanded replaces a sys_eval('...') call with its output, so the
@@ -285,10 +312,47 @@ func evalScalar(expr string) string {
 	if strings.HasPrefix(e, "(") && strings.HasSuffix(e, ")") && balanced(e[1:len(e)-1]) {
 		e = strings.TrimSpace(e[1 : len(e)-1])
 	}
+	if v, ok := metadataScalar(e); ok {
+		return v
+	}
+	// A bare function call is a scalar too: `database()`, `version()`, `user()`.
+	// Without this the fixture answered "" and every metadata query it built came
+	// out as WHERE table_schema='' — the failure looked like a missing table.
+	if isFunctionCall(e) {
+		switch strings.ToUpper(strings.TrimSpace(e)) {
+		case "DATABASE()", "CURRENT_DATABASE()":
+			return "shop"
+		case "VERSION()", "SQLITE_VERSION()":
+			return "8.0.36-xqlmap"
+		case "USER()", "CURRENT_USER()":
+			return "app@localhost"
+		}
+		return ""
+	}
 	if strings.HasPrefix(strings.ToUpper(e), "SELECT ") {
 		inner := strings.TrimSpace(e[7:])
+		if isFunctionCall(inner) {
+			return evalScalar(inner)
+		}
+		if v, ok := metadataScalar(inner); ok {
+			return v
+		}
+		// CONCAT(...) first: it contains no " FROM ", so the column branch below
+		// would never be reached for a dump row.
+		if row, ok := concatFields(inner); ok {
+			return row
+		}
+		if row, ok := concatFields(inner); ok {
+			return row
+		}
 		if i := strings.Index(strings.ToUpper(inner), " FROM "); i > 0 {
-			col := strings.Trim(strings.TrimSpace(inner[:i]), "'`[\"]")
+			// Backticks are MySQL identifier quotes, not string quotes: trimming
+			// them made `id` indistinguishable from 'id' and lookup fail.
+			raw := strings.TrimSpace(inner[:i])
+			if len(raw) >= 2 && (raw[0] == '\'' || raw[0] == '"' || raw[0] == '[') {
+				raw = strings.Trim(raw, "'\"[]")
+			}
+			col := strings.ReplaceAll(raw, "`", "")
 			switch strings.ToUpper(col) {
 			case "CURRENT_DATABASE", "DATABASE()", "DB_NAME()":
 				return "shop"
@@ -319,6 +383,153 @@ func evalScalar(expr string) string {
 	}
 	return ""
 }
+
+// metadataScalar answers the enumeration queries the engine actually sends, so
+// the dump path is exercised end to end instead of being mocked. The table below
+// mirrors the fixture the emulator claims to be: a `shop` database with `users`
+// and `products`.
+//
+// An unrecognised statement returns ("", false): inventing an answer would make
+// every oracle question "true" and corrupt extraction silently.
+func metadataScalar(expr string) (string, bool) {
+	e := strings.TrimSpace(expr)
+	up := strings.ToUpper(e)
+	switch {
+	case strings.Contains(up, "INFORMATION_SCHEMA.TABLES"):
+		return "users,products,secrets", true
+	case strings.Contains(up, "INFORMATION_SCHEMA.COLUMNS"):
+		// Which table is being asked about matters: answering "users" for every
+		// table hides exactly the bug where a dump reads the wrong table.
+		switch tableInWhere(up) {
+		case "secrets":
+			return "id,token", true
+		case "", "users":
+			return "id,username,password,email", true
+		}
+		return "", true
+	case strings.Contains(up, "INFORMATION_SCHEMA.SCHEMATA"), strings.Contains(up, "GROUP_CONCAT(SCHEMA_NAME"):
+		return "shop,information_schema", true
+	case strings.HasPrefix(up, "SELECT COUNT(*)"):
+		return "3", true
+	}
+	return "", false
+}
+
+// matchingParen returns the index of the parenthesis that closes the one just
+// before the string, or -1.
+func matchingParen(s string) int {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		}
+	}
+	return -1
+}
+
+// tableInWhere pulls the table name out of `... table_name='x'`.
+func tableInWhere(up string) string {
+	i := strings.Index(up, "TABLE_NAME='")
+	if i < 0 {
+		return ""
+	}
+	rest := up[i+len("TABLE_NAME='"):]
+	if j := strings.Index(rest, "'"); j >= 0 {
+		return strings.ToLower(rest[:j])
+	}
+	return ""
+}
+
+// isFunctionCall reports whether the expression is a bare SQL function call.
+func isFunctionCall(e string) bool {
+	e = strings.TrimSpace(e)
+	i := strings.Index(e, "(")
+	return i > 0 && strings.HasSuffix(e, ")") && !strings.ContainsAny(e[:i], " '\"`")
+}
+
+// concatFields answers the dump shape `CONCAT(IFNULL(`a`,”),0x7e,IFNULL(`b`,”))`,
+// which is how one row is extracted as a single value.
+func concatFields(inner string) (string, bool) {
+	up := strings.ToUpper(inner)
+	i := strings.Index(up, "CONCAT(")
+	if i < 0 {
+		return "", false
+	}
+	rest := inner[i+len("CONCAT("):]
+	// Cut at the paren that closes CONCAT, not at the last one on the line: the
+	// expression is wrapped in SUBSTRING(...) and ends with several.
+	if j := matchingParen(rest); j > 0 {
+		rest = rest[:j]
+	}
+	src := fixtureRows
+	if strings.Contains(up, "SECRETS") {
+		src = fixtureTemp
+	}
+	var cols []string
+	for _, piece := range strings.Split(rest, ",0x7e,") {
+		piece = strings.TrimSpace(piece)
+		if strings.HasPrefix(strings.ToUpper(piece), "IFNULL(") {
+			piece = piece[len("IFNULL("):]
+			if j := strings.Index(piece, ","); j > 0 {
+				piece = piece[:j]
+			}
+		}
+		for _, q := range []string{"`", "'", `"`, "[", "]"} {
+			piece = strings.ReplaceAll(piece, q, "")
+		}
+		cols = append(cols, strings.TrimSpace(piece))
+	}
+	// OFFSET is how a dump walks the table: ignoring it repeats row 0 forever.
+	off := 0
+	if m := reOffset.FindStringSubmatch(up); len(m) == 2 {
+		fmt.Sscanf(m[1], "%d", &off)
+	}
+	// A known table that has run out of rows answers "" (end of dump); an unknown
+	// column is a fixture bug and must stay loud.
+	return rowFor(src, cols, off)
+}
+
+// rowFor renders one fixture row in column order.
+func rowFor(rows []map[string]string, cols []string, offset int) (string, bool) {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(rows) {
+		return "", true
+	}
+	row := rows[offset]
+	out := make([]string, 0, len(cols))
+	for _, c := range cols {
+		v, ok := row[strings.ToLower(c)]
+		if !ok {
+			log.Printf("fixture has no column %q", c)
+			return "", false
+		}
+		out = append(out, v)
+	}
+	return strings.Join(out, "~"), true
+}
+
+// fixtureRows is the `users` table the emulator claims to have. Two rows, so a
+// dump that ignores OFFSET or stops after one row is visible immediately.
+// fixtureTemp is the single-row `secrets` table: one 96-character token, so a
+// 64-byte cap on extracted values is impossible to miss.
+var fixtureTemp = []map[string]string{
+	{"id": "7", "token": strings.Repeat("0123456789abcdef", 6)},
+}
+
+var fixtureRows = []map[string]string{
+	{"id": "1", "username": "admin", "password": "5f4dcc3b5aa765d61d8327deb882cf99", "email": "admin@acme.test"},
+	{"id": "2", "username": "alice", "password": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae", "email": "alice@acme.test"},
+}
+
+var reOffset = regexp.MustCompile(`(?i)OFFSET\s+(\d+)`)
 
 func balanced(s string) bool {
 	depth := 0

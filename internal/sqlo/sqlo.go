@@ -45,8 +45,11 @@ func Requests(o *cli.Options) bool {
 		"get-banner", "get-current-user", "get-current-db", "get-hostname",
 		"users", "passwords", "privileges", "roles",
 		"get-users", "get-password-hashes", "get-privileges", "get-roles",
-		"dbs", "tables", "columns", "schema", "count", "comments",
-		"statements", "dump-all", "search", "common-tables", "common-columns",
+		// Enumeration flags (--dbs/--tables/--columns/--schema/--count/--dump-all/
+		// --search) are answered by the enumerator, not here. Listing them made a
+		// scan report "no statement-level action requested" for a request that
+		// had in fact been served.
+		"comments", "statements", "common-tables", "common-columns",
 		"common-files",
 	} {
 		if v, ok := o.Raw[k]; ok && v != "" && v != "false" {
@@ -457,6 +460,8 @@ func currentDBQuery(dbms string) string {
 		return "SELECT DB_NAME()"
 	case "oracle":
 		return "SELECT SYS_CONTEXT('USERENV','DB_NAME') FROM dual"
+	case "sqlite":
+		return "SELECT 'main'"
 	}
 	return ""
 }

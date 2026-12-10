@@ -46,10 +46,48 @@ func Detect(ctx context.Context, h *httpx.Client, l *logx.Logger, baseURL string
 		if len(res.WAF.Bypass) > 0 {
 			l.Infof("suggested bypass chain: %s", strings.Join(res.WAF.Bypass, ","))
 		}
+	} else if b := blockBehaviour(resps); b != "" {
+		// Signature catalogue missed it, but the target plainly blocks us: a
+		// 403/406/429 (or a Cloudflare/Akamai edge header) in answer to the
+		// hostile probe is protection, whether or not a vendor string matched.
+		// Saying "no WAF" here is how a scan walks into a brick wall and reports
+		// errors=0.
+		res.Detected = true
+		// The catalogue did not name it, so the confidence must stay below the
+		// threshold that turns a guess into a claim: this is behaviour-based
+		// evidence, not a vendor signature.
+		res.WAF = &kernel.WAFMatch{
+			Name: "unknown WAF", Vendor: "unidentified", Layer: "network",
+			Confidence: 40, Evidence: b,
+			Bypass: []string{"space2comment", "randomcase", "charencode"},
+		}
+		l.Warnf("WAF behaviour detected: %s; signature catalogue did not name it (%d signatures checked)", b, res.Signatures)
 	} else {
 		l.Infof("no WAF signature matched (%d signatures checked)", res.Signatures)
 	}
 	return res, nil
+}
+
+// blockBehaviour reports the first concrete sign that the hostile probe was
+// rejected rather than evaluated.
+func blockBehaviour(resps []kernel.Response) string {
+	for _, r := range resps {
+		switch r.Status {
+		case 403, 406, 418, 429, 503:
+			return fmt.Sprintf("status %d on a hostile probe", r.Status)
+		}
+		for k, v := range r.Headers {
+			lk, lv := strings.ToLower(k), strings.ToLower(v)
+			switch {
+			case lk == "server" && (strings.Contains(lv, "cloudflare") || strings.Contains(lv, "akamai") ||
+				strings.Contains(lv, "sucuri") || strings.Contains(lv, "imperva")):
+				return fmt.Sprintf("%s edge header", v)
+			case strings.Contains(lv, "cloudflare") && (strings.Contains(lk, "cf-") || strings.Contains(lv, "cf-ray")):
+				return "cloudflare ray header"
+			}
+		}
+	}
+	return ""
 }
 
 // ChainFor returns the tamper chain to use given a WAF verdict and any

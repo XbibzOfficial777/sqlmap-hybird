@@ -20,24 +20,24 @@ still parses and reports why instead of being rejected).
 
 | flag | short | kind | upstream key | state |
 | --- | --- | --- | --- | --- |
-| `--direct` | — | string | direct | ✅ wired |
+| `--direct` | `-d` | string | direct | ✅ wired |
 | `--url` | `-u` | string | url | ✅ wired |
 | `--log-file` | `-l` | string | logFile | ✅ wired |
 | `--bulk-file` | `-m` | string | bulkFile | ✅ wired |
 | `--request-file` | `-r` | string | requestFile | ✅ wired |
-| `--session-file` | — | string | sessionFile | ✅ wired |
+| `--session-file` | `-s` | string | sessionFile | ✅ wired |
 | `--google-dork` | `-g` | string | googleDork | ✅ wired |
 | `--config-file` | `-c` | string | configFile | ✅ wired |
 | `--method` | — | string | method | ✅ wired |
 | `--data` | `-d` | string | data | ✅ wired |
 | `--param-del` | — | string | paramDel | ✅ wired |
-| `--cookie` | `-C` | string | cookie | ✅ wired |
+| `--cookie` | — | string | cookie | ✅ wired |
 | `--cookie-del` | — | string | cookieDel | ✅ wired |
 | `--live-cookies` | — | bool | liveCookies | ✅ wired |
 | `--load-cookies` | — | bool | loadCookies | ✅ wired |
 | `--drop-set-cookie` | — | bool | dropSetCookie | ✅ wired |
 | `--http2` | — | bool | http2 | ✅ wired |
-| `--agent` | `-a` | string | agent | ✅ wired |
+| `--agent` | `-A` | string | agent | ✅ wired |
 | `--mobile` | — | bool | mobile | ✅ wired |
 | `--random-agent` | — | string | randomAgent | ✅ wired |
 | `--host` | — | string | host | ✅ wired |
@@ -79,7 +79,7 @@ still parses and reports why instead of being rejected).
 | `--chunked` | — | bool | chunked | ✅ wired |
 | `--hpp` | — | bool | hpp | ✅ wired |
 | `--eval-code` | — | bool | evalCode | ✅ wired |
-| `--optimize` | — | bool | optimize | ✅ wired |
+| `--optimize` | `-o` | bool | optimize | ✅ wired |
 | `--predict-output` | — | bool | predictOutput | ✅ wired |
 | `--keep-alive` | — | bool | keepAlive | ✅ wired |
 | `--null-connection` | — | bool | nullConnection | ✅ wired |
@@ -109,8 +109,8 @@ still parses and reports why instead of being rejected).
 | `--smart` | — | bool | smart | ✅ wired |
 | `--text-only` | — | bool | textOnly | ✅ wired |
 | `--titles` | — | bool | titles | ✅ wired |
-| `--technique` | `-T` | string | technique | ✅ wired |
-| `--time-sec` | `-z` | string | timeSec | ✅ wired |
+| `--technique` | — | string | technique | ✅ wired |
+| `--time-sec` | — | string | timeSec | ✅ wired |
 | `--u-cols` | — | string | uCols | ✅ wired |
 | `--u-char` | — | string | uChar | ✅ wired |
 | `--u-from` | — | string | uFrom | ✅ wired |
@@ -119,7 +119,7 @@ still parses and reports why instead of being rejected).
 | `--second-url` | — | string | secondUrl | ✅ wired |
 | `--second-req` | — | string | secondReq | ✅ wired |
 | `--extensive-fp` | — | bool | extensiveFp | ✅ wired |
-| `--get-all` | — | bool | getAll | ✅ wired |
+| `--get-all` | `-a` | bool | getAll | ✅ wired |
 | `--get-banner` | — | bool | getBanner | ✅ wired |
 | `--get-current-user` | — | bool | getCurrentUser | ✅ wired |
 | `--get-current-db` | — | bool | getCurrentDb | ✅ wired |
@@ -139,13 +139,13 @@ still parses and reports why instead of being rejected).
 | `--search` | — | bool | search | ✅ wired |
 | `--get-comments` | — | bool | getComments | ✅ wired |
 | `--get-statements` | — | bool | getStatements | ✅ wired |
-| `--db` | — | string | db | ✅ wired |
-| `--tbl` | — | string | tbl | ✅ wired |
-| `--col` | — | string | col | ✅ wired |
-| `--exclude` | — | string | exclude | ✅ wired |
+| `--db` | `-D` | string | db | ✅ wired |
+| `--tbl` | `-T` | string | tbl | ✅ wired |
+| `--col` | `-C` | string | col | ✅ wired |
+| `--exclude` | `-X` | string | exclude | ✅ wired |
 | `--pivot-column` | — | string | pivotColumn | ✅ wired |
 | `--dump-where` | — | string | dumpWhere | ✅ wired |
-| `--user` | — | string | user | ✅ wired |
+| `--user` | `-U` | string | user | ✅ wired |
 | `--exclude-sys-dbs` | — | bool | excludeSysDbs | ✅ wired |
 | `--limit-start` | — | string | limitStart | ✅ wired |
 | `--limit-stop` | — | string | limitStop | ✅ wired |
@@ -153,7 +153,7 @@ still parses and reports why instead of being rejected).
 | `--last-char` | — | string | lastChar | ✅ wired |
 | `--sql-query` | — | string | sqlQuery | ✅ wired |
 | `--sql-shell` | — | bool | sqlShell | ✅ wired |
-| `--sql-file` | `-s` | string | sqlFile | ✅ wired |
+| `--sql-file` | — | string | sqlFile | ✅ wired |
 | `--common-tables` | — | bool | commonTables | ✅ wired |
 | `--common-columns` | — | bool | commonColumns | ✅ wired |
 | `--common-files` | — | bool | commonFiles | ✅ wired |
@@ -177,7 +177,7 @@ still parses and reports why instead of being rejected).
 | `--reg-val` | — | string | regVal | ✅ wired |
 | `--reg-data` | — | string | regData | ✅ wired |
 | `--reg-type` | — | string | regType | ✅ wired |
-| `--traffic-file` | — | string | trafficFile | ✅ wired |
+| `--traffic-file` | `-t` | string | trafficFile | ✅ wired |
 | `--abort-on-empty` | — | bool | abortOnEmpty | ✅ wired |
 | `--answers` | — | string | answers | ✅ wired |
 | `--auto` | — | bool | auto | ✅ wired |

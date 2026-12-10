@@ -82,6 +82,11 @@ type Options struct {
 	AbortOnEmpty bool     // --abort-on-empty: an empty body aborts the target
 	RParam       bool     // --r-param: randomise the parameter value too
 	ParamExclude string   // --param-exclude: regex of params to skip
+	Columns      string   // -C/--col: columns to enumerate
+	DBUser       string   // -U/--user: DBMS user to enumerate
+	Exclude      string   // -X/--exclude: parameters to exclude
+	Direct       string   // -d/--direct: direct DBMS connection string
+	TrafficFile  string   // -t/--traffic-file: request/response log
 	SkipStatic   bool     // --skip-static: skip parameters that do not shape the page
 	TestFilter   string   // --test-filter: only payloads matching this substring
 	TestSkip     string   // --test-skip: drop payloads matching this substring
@@ -187,7 +192,7 @@ type spec struct {
 func specs() []spec {
 	return []spec{
 		{"url", "u", "string", nil, "Target URL"},
-		{"data", "d", "string", nil, "POST data"},
+		{"data", "", "string", nil, "POST data (--data; upstream -d is --direct)"},
 		{"cookie", "", "string", nil, "HTTP Cookie header"},
 		{"param", "p", "string", nil, "Testable parameters"},
 		{"method", "", "string", nil, "HTTP method"},
@@ -198,6 +203,11 @@ func specs() []spec {
 		{"risk", "", "int", nil, "Risk 1-3 (default 1)"},
 		{"batch", "", "bool", nil, "Never ask for input"},
 		{"technique", "", "string", nil, "Techniques to use (BEUSTQ)"},
+		{"tbl", "", "string", nil, "Table to enumerate (-T)"},
+		{"col", "", "string", nil, "Column(s) to enumerate (-C)"},
+		{"user", "", "string", nil, "DBMS user to enumerate (-U)"},
+		{"exclude", "", "string", nil, "Parameters to exclude (-X)"},
+		{"direct", "", "string", nil, "Direct DBMS connection string (-d)"},
 		{"dbms", "", "string", nil, "Force back-end DBMS"},
 		{"tamper", "", "list", nil, "Tamper chain, comma separated"},
 		{"tamper-import", "", "string", nil, "Import tamper/*.py scripts from a directory"},
@@ -228,6 +238,7 @@ func specs() []spec {
 		{"silent", "", "bool", nil, "Suppress banner and info"},
 		{"verbose", "v", "int", nil, "Verbosity 0-6"},
 		{"session-file", "", "string", nil, "Session store path"},
+		{"traffic-file", "", "string", nil, "Log every request/response to a file (-t)"},
 		{"flush", "", "bool", nil, "Delete session data before run"},
 		{"config", "", "string", nil, "Config file (key = value)"},
 		{"help", "h", "bool", nil, "Show help"},
@@ -352,7 +363,10 @@ func parse(argv []string, noTargetOK bool) (*Options, error) {
 		case "delay":
 			sp[i].apply = func(o *Options, v string) error { return setInt(&o.DelayMS, v, 0, 600000) }
 		case "timeout":
-			sp[i].apply = func(o *Options, v string) error { return setInt(&o.TimeoutMS, v, 100, 600000) }
+			// sqlmap takes --timeout in SECONDS. Accepting 3 as 3 ms made a
+			// budget of "3" fail validation and, worse, silently meant something
+			// else to anyone copying a sqlmap command line.
+			sp[i].apply = func(o *Options, v string) error { return setTimeoutSeconds(o, v) }
 		case "retries":
 			sp[i].apply = func(o *Options, v string) error { return setInt(&o.Retries, v, 0, 20) }
 		case "proxy":
@@ -394,8 +408,16 @@ func parse(argv []string, noTargetOK bool) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { o.Dump = truthy(v); return nil }
 		case "db":
 			sp[i].apply = func(o *Options, v string) error { o.DB = v; return nil }
-		case "table":
+		case "table", "tbl":
 			sp[i].apply = func(o *Options, v string) error { o.Table = v; return nil }
+		case "col":
+			sp[i].apply = func(o *Options, v string) error { o.Columns = v; return nil }
+		case "user":
+			sp[i].apply = func(o *Options, v string) error { o.DBUser = v; return nil }
+		case "exclude":
+			sp[i].apply = func(o *Options, v string) error { o.Exclude = v; return nil }
+		case "direct":
+			sp[i].apply = func(o *Options, v string) error { o.Direct = v; return nil }
 		case "output-dir":
 			sp[i].apply = func(o *Options, v string) error { o.OutputDir = v; return nil }
 		case "json":
@@ -404,6 +426,8 @@ func parse(argv []string, noTargetOK bool) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { o.Silent = truthy(v); return nil }
 		case "verbose":
 			sp[i].apply = func(o *Options, v string) error { return setInt(&o.Verbose, v, 0, 6) }
+		case "traffic-file":
+			sp[i].apply = func(o *Options, v string) error { o.TrafficFile = v; return nil }
 		case "session-file":
 			sp[i].apply = func(o *Options, v string) error { o.SessionFile = v; return nil }
 		case "flush":
@@ -595,6 +619,30 @@ func parse(argv []string, noTargetOK bool) (*Options, error) {
 		}
 		raw[name] = rawSpec
 	}
+	// The short letters sqlmap documents for the enumeration selectors. They are
+	// one-to-one aliases of typed fields, so a command copied from a sqlmap
+	// tutorial (`-D shop -T users -C password --dump`) works unchanged.
+	operatorShorts := map[string]string{
+		"-D": "--db", "-T": "--tbl", "-C": "--col", "-U": "--user",
+		"-X": "--exclude", "-s": "--session-file", "-t": "--traffic-file",
+	}
+	for short, long := range operatorShorts {
+		if sp, ok := index[long]; ok {
+			index[short] = sp
+		}
+	}
+	// Optimisation / batch shortcuts upstream spells with one letter.
+	if sp, ok := index["--optimize"]; ok {
+		index["-o"] = sp
+	}
+	if sp, ok := index["--all"]; ok {
+		index["-a"] = sp
+	}
+	// -d is --direct upstream (a single "DBMS://user:pass@host/db" target), not
+	// --data. Mapping it to --data silently made `-d mysql://...` a POST body.
+	if sp, ok := index["--direct"]; ok {
+		index["-d"] = sp
+	}
 	typed := map[string]*spec{}
 	for k, v := range index {
 		typed[k] = v
@@ -682,6 +730,21 @@ func parse(argv []string, noTargetOK bool) (*Options, error) {
 	}
 	o.upgradeToSSL()
 	return o, nil
+}
+
+// setTimeoutSeconds implements --timeout in sqlmap's unit: seconds. Fractions are
+// accepted (sqlmap's argparse takes floats) and stored internally in ms.
+func setTimeoutSeconds(o *Options, v string) error {
+	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil {
+		return fmt.Errorf("expected a number of seconds, got %q", v)
+	}
+	ms := int(f * 1000)
+	if ms < 100 || ms > 600000 {
+		return fmt.Errorf("value %q out of range [0.1,600] seconds", v)
+	}
+	o.TimeoutMS = ms
+	return nil
 }
 
 func setInt(dst *int, v string, lo, hi int) error {
@@ -989,7 +1052,7 @@ TARGET
   --random-agent           rotate a realistic User-Agent
   --proxy=URL              http:// · https:// · socks5:// · socks5h:// proxy
   --proxy-user=USER:PASS   proxy credentials
-  --timeout=MS             per-request timeout (default 15000)
+  --timeout=SEC            per-request timeout in seconds (default 15)
   --retries=N              retries with exponential backoff (default 3)
   --threads=N              concurrency (default 10)
   --delay=MS               fixed delay between requests

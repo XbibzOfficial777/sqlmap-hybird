@@ -148,6 +148,17 @@ func prepareNetworkFlags(o *cli.Options, l *logx.Logger) error {
 	return o.ParseAuth()
 }
 
+// findPoint locates the injection point a finding refers to, so a stage can act
+// on it without re-parsing the target.
+func findPoint(t *target.Target, f detect.Finding) *target.Point {
+	for i := range t.Points {
+		if t.Points[i].Name == f.Param && (f.Location == "" || t.Points[i].Location == f.Location) {
+			return &t.Points[i]
+		}
+	}
+	return nil
+}
+
 // hostOf returns host:port of a URL, or "" when it is not parseable.
 func hostOf(raw string) string {
 	u, err := url.Parse(raw)
@@ -406,14 +417,49 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	}
 
 	// ---- stage 4: enumeration on the strongest finding
-	if (r.Opts.EnumDBS || r.Opts.EnumTables || r.Opts.EnumColumns || r.Opts.Dump) && len(rep.Findings) > 0 {
+	// The typed fields are not the only way in: --get-tables and friends are
+	// compatibility aliases that land in Raw. Gating the whole stage on the typed
+	// fields alone made `--dump-all` enumerate nothing at all.
+	wantEnum := r.Opts.EnumDBS || r.Opts.EnumTables || r.Opts.EnumColumns || r.Opts.Dump ||
+		enum.Requests(r.Opts)
+	if wantEnum && len(rep.Findings) > 0 {
 		best := rep.Findings[0]
 		t, err := target.Parse(best.URL, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, "", "")
 		if err == nil {
+			// A boolean-only finding carries no dialect. Ask the target directly
+			// (sqlmap's fingerprint step) before building any enumeration SQL: a
+			// wrong guess does not fail, it returns an empty dump.
+			// A boolean-only finding carries no dialect. Take it from any sibling
+			// finding that has one, then from the fingerprint, then from --dbms:
+			// never from a default.
+			if best.DBMS == "" {
+				for _, f := range rep.Findings {
+					if f.DBMS != "" {
+						best.DBMS = f.DBMS
+						break
+					}
+				}
+			}
+			if best.DBMS == "" {
+				best.DBMS = eng.ResolvedDBMS()
+			}
+			if best.DBMS == "" {
+				if pt := findPoint(t, best); pt != nil {
+					best.DBMS = eng.Fingerprint(ctx, t, *pt)
+				}
+			}
+			if best.DBMS == "" {
+				best.DBMS = r.Opts.DBMS
+			}
 			en := &enum.Enumerator{Log: r.Log, HTTP: r.HTTP, Opts: r.Opts, Target: t,
 				Optimize:      truthyOpt(r.Opts.Raw["optimize"]),
 				PredictOutput: truthyOpt(r.Opts.Raw["predict-output"])}
 			if e, err := en.Run(ctx, best); err == nil {
+				// The report must say which dialect the rows were read with, even
+				// when the finding itself was technique-only and carried no DBMS.
+				if e.DBMS == "" {
+					e.DBMS = best.DBMS
+				}
 				rep.Enumerated = append(rep.Enumerated, *e)
 				if format := r.Opts.Raw["dump-format"]; format != "" || r.Opts.Raw["dump-file"] != "" ||
 					r.Opts.OutputDir != "" {
