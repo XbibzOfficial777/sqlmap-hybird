@@ -144,10 +144,12 @@ jobs:
             curl -fsS "http://127.0.0.1:8099/product?id=1" >/dev/null && break
             sleep 0.2
           done
-          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=B
+          # error-based needs no kernel; the short interface must still find it
+          # and report it through its exit code
+          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=E
           # the short interface must report the finding through its exit code
           set +e
-          /tmp/shy --quick "http://127.0.0.1:8099/product?id=1" >/dev/null
+          /tmp/shy "http://127.0.0.1:8099/product?id=1" >/dev/null
           code=$?
           set -e
           test "$code" -eq 1
@@ -209,7 +211,9 @@ jobs:
           go build -o /tmp/target ./internal/testserver
           go build -o /tmp/shy ./cmd/shy
           /tmp/target & sleep 2
-          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=B
+          # error-based needs no kernel; the short interface must still find it
+          # and report it through its exit code
+          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=E
           set +e
           /tmp/shy --quick "http://127.0.0.1:8099/product?id=1" >/dev/null
           test $? -eq 1

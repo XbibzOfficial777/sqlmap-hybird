@@ -58,6 +58,9 @@ type Engine struct {
 	// targets that never answered; a run where all of them failed is an error,
 	// not a clean result
 	unreached []string
+	// the kernel is required for every technique; if it is missing (a build
+	// without cgo) the engine must say so rather than report a clean scan
+	probeErr error
 
 	// dialect + payload grammar (populated lazily once the DBMS is known)
 	dbms     string
@@ -268,6 +271,14 @@ func (e *Engine) Scan(ctx context.Context, t *target.Target) {
 	wg.Wait()
 }
 
+// ProbeError reports why the kernel-backed probes could not run (nil if the
+// kernel answered). Callers use it to distinguish "clean" from "could not test".
+func (e *Engine) ProbeError() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.probeErr
+}
+
 // Unreached returns the targets that could not be contacted.
 func (e *Engine) Unreached() []string {
 	e.mu.Lock()
@@ -293,7 +304,13 @@ func (e *Engine) found(t *target.Target, p target.Point) bool {
 func (e *Engine) boolean(ctx context.Context, t *target.Target, p target.Point, tol int) {
 	matrix, err := kernel.ProbeMatrix(p.Name, p.Value)
 	if err != nil {
-		e.Log.Debugf("probe matrix: %v", err)
+		// Previously a debug-level line, which is invisible at the default
+		// level: a degraded (no-cgo) build then reported "nothing injectable"
+		// and exited 0, which is a false negative the caller could not see.
+		e.Log.Warnf("boolean probe unavailable for %q: %v", p.Name, err)
+		e.mu.Lock()
+		e.probeErr = err
+		e.mu.Unlock()
 		return
 	}
 	bs, _ := matrix["boundaries"].([]any)

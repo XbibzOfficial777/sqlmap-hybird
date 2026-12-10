@@ -35,6 +35,30 @@ var (
 	reConcat   = regexp.MustCompile(`(?is)^SELECT\s+'([^']*)'\s*\|\|\s*COALESCE\(\((.*)\),''\)\s*\|\|\s*'([^']*)'$`)
 )
 
+// expandPath resolves the right-hand side of `INTO DUMPFILE`. The engine writes
+// `CONCAT(@@plugin_dir, '/xqlmap_udf.so')`, which is what MySQL accepts; the
+// emulator has no server variables, so it splices the literals together and
+// substitutes the one variable the plan relies on.
+func expandPath(expr string) string {
+	expr = strings.TrimSpace(expr)
+	if strings.HasPrefix(strings.ToUpper(expr), "CONCAT(") {
+		var b strings.Builder
+		inQuote := false
+		for i := 0; i < len(expr); i++ {
+			switch c := expr[i]; {
+			case c == '\'':
+				inQuote = !inQuote
+			case inQuote:
+				b.WriteByte(c)
+			}
+		}
+		expr = b.String()
+	} else if len(expr) >= 2 && expr[0] == '\'' && expr[len(expr)-1] == '\'' {
+		expr = expr[1 : len(expr)-1]
+	}
+	return strings.ReplaceAll(expr, "@@plugin_dir", "/usr/lib/mysql/plugin")
+}
+
 // splitSQL splits on semicolons that are not inside a quoted literal.
 func splitSQL(s string) []string {
 	var out []string
@@ -95,10 +119,7 @@ func (b *backendState) execLocked(stmt string) (string, error) {
 
 	case reDumpfile.MatchString(stmt):
 		m := reDumpfile.FindStringSubmatch(stmt)
-		path := m[2]
-		if strings.Contains(path, "@@") {
-			path = strings.ReplaceAll(path, "@@plugin_dir", "/usr/lib/mysql/plugin")
-		}
+		path := expandPath(m[2])
 		b.plugins[path] = len(m[1]) / 2
 		if strings.HasSuffix(path, ".so") {
 			// the file name is what CREATE FUNCTION SONAME refers to

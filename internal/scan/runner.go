@@ -151,6 +151,11 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	}
 	rep.Findings = eng.Findings()
 	rep.Unreached = eng.Unreached()
+	// A missing kernel means no technique could be evaluated at all. Saying
+	// "nothing injectable" there is a false negative, so the run fails instead.
+	if perr := eng.ProbeError(); perr != nil && len(rep.Findings) == 0 {
+		return rep, fmt.Errorf("detection kernel unavailable: %w", perr)
+	}
 
 	// ---- stage 4: enumeration on the strongest finding
 	if (r.Opts.EnumDBS || r.Opts.EnumTables || r.Opts.EnumColumns || r.Opts.Dump) && len(rep.Findings) > 0 {
