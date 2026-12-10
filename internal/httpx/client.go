@@ -82,6 +82,7 @@ type Client struct {
 	safeTick int64
 	rng      *rand.Rand
 	recorder func(TrafficRecord)
+	csrf     *CSRF
 }
 
 var userAgents = []string{
@@ -191,6 +192,8 @@ func New(o *cli.Options) (*Client, error) {
 	if c.ua == "" {
 		c.ua = userAgents[0]
 	}
+	c.csrf = NewCSRF(o.Raw["csrf-token"], o.Raw["csrf-url"], o.Raw["csrf-method"],
+		o.Raw["csrf-data"], atoiOr(o.Raw["csrf-retries"], 1))
 	return c, nil
 }
 
@@ -339,6 +342,18 @@ func (c *Client) record(method, rawURL, body string, extra map[string]string, r 
 	fn(rec)
 }
 
+// atoiOr parses an int, falling back to def on anything unparseable.
+func atoiOr(s string, def int) int {
+	if s == "" {
+		return def
+	}
+	var n int
+	if _, err := fmt.Sscanf(s, "%d", &n); err != nil {
+		return def
+	}
+	return n
+}
+
 func containsInt(list []int, n int) bool {
 	for _, v := range list {
 		if v == n {
@@ -393,6 +408,17 @@ func (c *Client) maybeSafeProbe(ctx context.Context) error {
 }
 
 func (c *Client) once(ctx context.Context, method, rawURL, body string, extra map[string]string) (*Response, error) {
+	if c.csrf != nil {
+		if c.csrf.Value() == "" {
+			// The token page has to be fetched before the first real request, and
+			// a failure here is fatal for the scan: sending requests without the
+			// token would just collect 403s.
+			if err := c.csrf.Refresh(ctx, c.hc, c.opts.URL); err != nil {
+				return nil, err
+			}
+		}
+		rawURL, body = c.csrf.Apply(rawURL, body)
+	}
 	var rdr io.Reader
 	if body != "" {
 		rdr = bytes.NewBufferString(body)

@@ -224,6 +224,81 @@ func (t *Target) String() string {
 	return fmt.Sprintf("%s %s [%s]", t.Method, t.URL(), strings.Join(names, " "))
 }
 
+// FilterParams applies the parameter-selection flags:
+//
+//	--test-parameter  names to test, even when they look static
+//	--param-filter    "name=value" style narrowing (value substring match)
+//	--skip            names never to test
+//	--skip-static     drop parameters whose value does not look user-supplied
+//
+// The filters are applied together and the result must be non-empty; silently
+// testing nothing would look like "the target is clean".
+func (t *Target) FilterParams(testParam, paramFilter, skip string, skipStatic bool) error {
+	allow := set(testParam)
+	if len(allow) > 0 {
+		kept := t.Points[:0]
+		for _, p := range t.Points {
+			if allow[p.Name] {
+				kept = append(kept, p)
+			}
+		}
+		t.Points = kept
+	}
+	if paramFilter != "" {
+		name, want, hasVal := strings.Cut(paramFilter, "=")
+		kept := t.Points[:0]
+		for _, p := range t.Points {
+			if !strings.EqualFold(p.Name, strings.TrimSpace(name)) {
+				kept = append(kept, p)
+				continue
+			}
+			if !hasVal || strings.Contains(p.Value, want) {
+				kept = append(kept, p)
+			}
+		}
+		t.Points = kept
+	}
+	if skipStatic {
+		kept := t.Points[:0]
+		for _, p := range t.Points {
+			if !looksStatic(p) {
+				kept = append(kept, p)
+			}
+		}
+		t.Points = kept
+	}
+	if len(t.Points) == 0 {
+		return fmt.Errorf("no parameter left after --test-parameter/--param-filter/--skip/--skip-static")
+	}
+	return nil
+}
+
+// looksStatic reports a parameter that carries a fixed token rather than user
+// input: a long hex/base64 blob, a hash, a version string or an empty value.
+func looksStatic(p Point) bool {
+	v := strings.TrimSpace(p.Value)
+	if v == "" || v == "0" || strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
+		return true
+	}
+	// A long run of hex or base64 characters is a session id, not an operand.
+	if len(v) >= 16 && isSymmetricAlphabet(v, "0123456789abcdefABCDEF") {
+		return true
+	}
+	if len(v) >= 24 && isSymmetricAlphabet(v, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/=-_") {
+		return true
+	}
+	return false
+}
+
+func isSymmetricAlphabet(s, alphabet string) bool {
+	for _, r := range s {
+		if !strings.ContainsRune(alphabet, r) {
+			return false
+		}
+	}
+	return true
+}
+
 // WithParamExclude drops injection points whose name matches the --param-exclude
 // pattern. Applied after Parse so the parser stays a pure function of its
 // arguments, and so callers that re-parse a finding do not lose their filter.

@@ -69,6 +69,15 @@ func New(o *cli.Options, l *logx.Logger) (*Runner, error) {
 	return &Runner{Opts: o, Log: l, HTTP: h}, nil
 }
 
+// truthyOpt reads a boolean out of the compatibility store.
+func truthyOpt(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "0", "false", "no", "off":
+		return false
+	}
+	return true
+}
+
 // prepareNetworkFlags resolves the flags that describe *how* to reach the target
 // before the client is built: --tor/--tor-port/--tor-type, --proxy-file,
 // --load-cookies and --auth-*. Each one either produces a usable setting or an
@@ -250,6 +259,10 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		t, err := target.Parse(raw, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, r.Opts.Param, r.Opts.Skip)
 		if err == nil {
 			err = t.WithParamExclude(r.Opts.ParamExclude)
+		}
+		if err == nil {
+			err = t.FilterParams(r.Opts.Raw["test-parameter"], r.Opts.Raw["param-filter"],
+				r.Opts.Skip, truthyOpt(r.Opts.Raw["skip-static"]))
 		}
 		if err != nil {
 			r.Log.Debugf("skip %s: %v", raw, err)
