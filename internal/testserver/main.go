@@ -15,7 +15,9 @@ package main
 import (
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -40,9 +42,19 @@ func main() {
 	mux.HandleFunc("/product", product)
 	mux.HandleFunc("/clean", clean)
 	mux.HandleFunc("/", clean)
-	addr := ":8099"
-	log.Printf("vulnerable test target listening on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, mux))
+	// Port 0 is rejected: the integration tests poll a fixed address, so the
+	// test needs a predictable port. TEST_TARGET_ADDR overrides it when 8099 is
+	// taken (parallel jobs on the same runner).
+	addr := os.Getenv("TEST_TARGET_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8099"
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("test target cannot listen on %s: %v", addr, err)
+	}
+	log.Printf("vulnerable test target listening on %s", ln.Addr())
+	log.Fatal(http.Serve(ln, mux))
 }
 
 func page(title, body string) string {

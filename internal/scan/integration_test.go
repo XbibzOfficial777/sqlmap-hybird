@@ -8,12 +8,14 @@ package scan_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,24 +25,75 @@ import (
 	"github.com/xqlmap/xqlmap/internal/scan"
 )
 
+// targetBin is a prebuilt testserver (see TestMain) and targetPort its port.
+var (
+	targetBin  string
+	targetPort string
+)
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "xqlmap-target")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	targetBin = filepath.Join(dir, "testserver")
+	// The test's working directory is internal/scan, so point at the repo root.
+	build := exec.Command("go", "build", "-o", targetBin, "./internal/testserver")
+	build.Dir = repoRoot()
+	build.Stdout, build.Stderr = os.Stdout, os.Stderr
+	if err := build.Run(); err != nil {
+		panic("build test target: " + err.Error())
+	}
+	// Port 8099 by default; overridable when several jobs share a runner.
+	targetPort = os.Getenv("XQLMAP_TEST_TARGET_PORT")
+	if targetPort == "" {
+		targetPort = "8099"
+	}
+	os.Exit(m.Run())
+}
+
+// repoRoot walks up from the package directory until it finds go.mod.
+func repoRoot() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		panic(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			panic("go.mod not found above " + dir)
+		}
+		dir = parent
+	}
+}
+
 func startTarget(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command("go", "run", "./internal/testserver")
-	cmd.Env = append(os.Environ(), "PORT=0")
+	base := fmt.Sprintf("http://127.0.0.1:%s", targetPort)
+	cmd := exec.Command(targetBin)
+	cmd.Env = append(os.Environ(), "TEST_TARGET_ADDR=127.0.0.1:"+targetPort)
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start target: %v", err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
-	// The testserver binds :8099; wait briefly for it.
-	deadline := time.Now().Add(20 * time.Second)
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		if r, err := http.Get("http://127.0.0.1:8099/product?id=1"); err == nil {
+		if r, err := http.Get(base + "/product?id=1"); err == nil {
 			r.Body.Close()
-			return "http://127.0.0.1:8099"
+			return base
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatal("target did not start")
+	t.Fatalf("target did not start on %s\n%s", base, out.String())
 	return ""
 }
 

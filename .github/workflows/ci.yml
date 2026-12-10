@@ -87,8 +87,18 @@ jobs:
           path: internal/kernel/native/linux/amd64
       - name: unit tests
         run: go test ./...
+      # The integration tests build and drive the vulnerable local target; they
+      # are the only proof that each technique still fires end to end.
       - name: integration tests
-        run: go test -tags integration ./internal/scan/ -v
+        run: go test -tags integration ./internal/scan/ -v -timeout 10m
+      - name: shy smoke (short interface, exit codes contract)
+        run: |
+          go build -o bin/shy ./cmd/shy
+          set +e
+          ./bin/shy --quick "http://127.0.0.1:8099/product?id=1" >/tmp/shy-found.txt; found=$?
+          set -e
+          test "$found" -eq 1 || { echo "expected exit 1, got $found"; cat /tmp/shy-found.txt; exit 1; }
+          echo "shy: short interface reports a finding with exit 1"
       - name: build
         run: |
           CGO_ENABLED=1 go build -trimpath \
@@ -126,9 +136,21 @@ jobs:
       - name: detection still runs
         run: |
           go build -o /tmp/target ./internal/testserver
-          /tmp/target & sleep 2
+          go build -o /tmp/shy ./cmd/shy
+          TEST_TARGET_ADDR=127.0.0.1:8099 /tmp/target &
+          target_pid=$!
+          trap 'kill "$target_pid" 2>/dev/null' EXIT
+          for _ in $(seq 1 50); do
+            curl -fsS "http://127.0.0.1:8099/product?id=1" >/dev/null && break
+            sleep 0.2
+          done
           /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=B
-          kill %1
+          # the short interface must report the finding through its exit code
+          set +e
+          /tmp/shy --quick "http://127.0.0.1:8099/product?id=1" >/dev/null
+          code=$?
+          set -e
+          test "$code" -eq 1
 
   # Cross-compilation is the part of the release that historically broke: the
   # old job called a script that does not exist and requested a triple that
@@ -185,8 +207,13 @@ jobs:
       - name: scan a live target
         run: |
           go build -o /tmp/target ./internal/testserver
+          go build -o /tmp/shy ./cmd/shy
           /tmp/target & sleep 2
-          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=BEUST --escalate 4 --json > /tmp/report.json
+          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=B
+          set +e
+          /tmp/shy --quick "http://127.0.0.1:8099/product?id=1" >/dev/null
+          test $? -eq 1
+          set -eEUST --escalate 4 --json > /tmp/report.json
           grep -q '"technique"' /tmp/report.json
           kill %1
       - name: shell and os-engine refuse without acknowledgement
