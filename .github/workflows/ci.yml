@@ -221,10 +221,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: { go-version: "1.24" }
+      # The cross job stages into native/<goos>/<goarch>/, so the archive
+      # arrives one level down; unpacking it at native/ keeps that layout.
       - uses: actions/download-artifact@v4
         with:
           name: kernel-x86_64-unknown-linux-gnu
-          path: internal/kernel/native/linux/amd64
+          path: internal/kernel/native
+      - name: verify the staged kernel
+        run: |
+          test -f internal/kernel/native/linux/amd64/libxqlmap_kernel.a
+          ls -l internal/kernel/native/linux/amd64/
       - name: build
         run: CGO_ENABLED=1 go build -trimpath -o /tmp/xqlmap ./cmd/xqlmap
       - name: doctor
