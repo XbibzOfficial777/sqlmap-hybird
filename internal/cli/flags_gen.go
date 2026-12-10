@@ -2,7 +2,8 @@
 // DO NOT EDIT BY HAND. Run the generator against an upstream checkout.
 //
 // state: done = parsed, plumbed into the engine, covered by a test
-//        todo = parsed and stored in Options.Raw, engine wiring in progress
+//
+//	todo = parsed and stored in Options.Raw, engine wiring in progress
 package cli
 
 type flagDef struct {

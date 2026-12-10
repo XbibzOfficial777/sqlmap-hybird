@@ -14,6 +14,8 @@ been wired for that flag yet. States are preserved for flags that already exist,
 so re-running after an upstream update never silently downgrades a done flag.
 """
 import json
+import shutil
+import subprocess
 import re
 import sys
 from pathlib import Path
@@ -175,6 +177,13 @@ def main() -> int:
         "}\n\n"
         "var flagTable = []flagDef{\n" + body + "\n}\n"
     )
+    # The CI gate is `gofmt -l` is empty, so the generator must emit formatted
+    # code itself rather than relying on whoever runs it.
+    if shutil.which("gofmt"):
+        subprocess.run(["gofmt", "-w", str(OUT)], check=True)
+    else:
+        print("warning: gofmt not found; generated file may fail the lint job",
+              file=sys.stderr)
     done = sum(1 for l in lines if l[4] == "done")
     print(f"wrote {OUT}: {len(lines)} flags ({done} done, {len(lines)-done} todo)")
     return 0
