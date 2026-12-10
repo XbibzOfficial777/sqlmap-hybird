@@ -181,8 +181,15 @@ jobs:
         with: { workspaces: kernel }
       - name: Install cross linkers
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-mingw-w64-x86-64 musl-tools
+          # Only the linker the matrix entry needs: the runner image rotates and
+          # pulling all three toolchains failed on a newer Ubuntu where the
+          # multiarch packages are named differently.
+          sudo apt-get update -qq
+          case "${{ matrix.target }}" in
+            aarch64-*-gnu)  sudo apt-get install -y gcc-aarch64-linux-gnu ;;
+            *-musl)         sudo apt-get install -y musl-tools ;;
+            *-windows-gnu)  sudo apt-get install -y gcc-mingw-w64-x86-64 ;;
+          esac
       - name: Build and stage
         run: ./scripts/build-kernel.sh
         env:
