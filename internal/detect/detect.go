@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -817,4 +818,42 @@ func (e *Engine) ctx() context.Context {
 		return e.BaseCtx
 	}
 	return context.Background()
+}
+
+// ---------------------------------------------------------------- resume
+
+// FindingsJSON renders findings for the session store. The store keeps the
+// detector's own JSON so a resumed finding means exactly what it meant live.
+func FindingsJSON(list []Finding) []json.RawMessage {
+	out := make([]json.RawMessage, 0, len(list))
+	for _, f := range list {
+		if b, err := json.Marshal(f); err == nil {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// RestoreFindings turns stored JSON back into findings, skipping anything that
+// does not decode: a corrupt record must not invent a vulnerability.
+func RestoreFindings(raw []json.RawMessage) []Finding {
+	out := make([]Finding, 0, len(raw))
+	for _, b := range raw {
+		var f Finding
+		if json.Unmarshal(b, &f) == nil && f.URL != "" && f.Technique != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// AddFindings installs findings restored from a previous run, without logging
+// them a second time as if they had just been discovered.
+func (e *Engine) AddFindings(list []Finding) {
+	if len(list) == 0 {
+		return
+	}
+	e.mu.Lock()
+	e.findings = append(e.findings, list...)
+	e.mu.Unlock()
 }

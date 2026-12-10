@@ -95,6 +95,11 @@ func rawTruthy(v string) bool {
 func run(argv []string) int {
 	opts, err := cli.Parse(argv)
 	if err != nil {
+		if cli.IsMnemonicsOnly(err) {
+			// -z with no target (or -z help) asks for the table, not a scan.
+			cli.WriteMnemonics(os.Stdout)
+			return exitOK
+		}
 		fmt.Fprintf(os.Stderr, "xqlmap: %v\n\n", err)
 		fmt.Fprint(os.Stderr, cli.Help())
 		return exitUsage
@@ -269,6 +274,12 @@ func run(argv []string) int {
 	if err != nil {
 		log.Critf("%v", err)
 		return exitRuntime
+	}
+	// A resumed run must cost less than the one it resumes: without this the
+	// session file was written but never read, and every run re-tested the same
+	// target from scratch (the 3.2.0 report measured exactly that).
+	if sess != nil {
+		runner.Session = sess
 	}
 	start := time.Now()
 	rep, err := runner.Run(ctx, scan.NewSessionID())

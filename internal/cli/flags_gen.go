@@ -105,6 +105,7 @@ var flagTable = []flagDef{
 	{name: "text-only", short: "", kind: "bool", src: "upstream.textOnly", state: "done"},
 	{name: "titles", short: "", kind: "bool", src: "upstream.titles", state: "done"},
 	{name: "technique", short: "", kind: "string", src: "upstream.technique", state: "done"},
+	{name: "mnemonics", short: "z", kind: "bool", src: "upstream.mnemonics", state: "done"},
 	{name: "time-sec", short: "", kind: "string", src: "upstream.timeSec", state: "done"},
 	{name: "u-cols", short: "", kind: "string", src: "upstream.uCols", state: "done"},
 	{name: "u-char", short: "", kind: "string", src: "upstream.uChar", state: "done"},

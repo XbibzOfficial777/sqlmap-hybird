@@ -17,7 +17,9 @@ import (
 func Detect(ctx context.Context, h *httpx.Client, l *logx.Logger, baseURL string) (*kernel.WAFResult, error) {
 	var resps []kernel.Response
 
-	// Passive: the page as a normal visitor sees it.
+	// Passive: the page as a normal visitor sees it. The URL carries no payload,
+	// so this is a plain request — the headers it returns are the honest signal
+	// (an X-iinfo, a cf-ray, a lowercase "cloudflare" server token).
 	r := h.Get(ctx, baseURL)
 	if r.Err != nil {
 		return nil, fmt.Errorf("baseline request failed: %w", r.Err)
@@ -36,7 +38,10 @@ func Detect(ctx context.Context, h *httpx.Client, l *logx.Logger, baseURL string
 		resps = append(resps, kernel.Response{URL: pr.URL, Status: pr.Status, Headers: pr.Headers, Body: string(pr.Body)})
 	}
 
-	res, err := kernel.WAFingerprint(resps, 40)
+	// 20, not 40: the kernel's smallest honest hit is a single body string (45)
+	// or a single header (55), so this only filters noise — the old floor threw
+	// away real evidence such as akamai's "reference #" wording.
+	res, err := kernel.WAFingerprint(resps, 20)
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +51,17 @@ func Detect(ctx context.Context, h *httpx.Client, l *logx.Logger, baseURL string
 		if len(res.WAF.Bypass) > 0 {
 			l.Infof("suggested bypass chain: %s", strings.Join(res.WAF.Bypass, ","))
 		}
+	} else if v := passiveHeaderVendor(resps); v != "" {
+		// A vendor-named header on the very first response is the cheapest
+		// correct answer, and the one the catalogue's lowercase, substring
+		// matching misses ("Server: Cloudflare" vs the exact token it expects).
+		res.Detected = true
+		res.WAF = &kernel.WAFMatch{
+			Name: v, Vendor: v, Layer: "header", Confidence: 72,
+			Evidence: "vendor header on the baseline response",
+			Bypass:   []string{"space2comment", "randomcase", "charencode"},
+		}
+		l.Warnf("WAF detected: %s (header signature) confidence=72%%", v)
 	} else if b := blockBehaviour(resps); b != "" {
 		// Signature catalogue missed it, but the target plainly blocks us: a
 		// 403/406/429 (or a Cloudflare/Akamai edge header) in answer to the
@@ -66,6 +82,42 @@ func Detect(ctx context.Context, h *httpx.Client, l *logx.Logger, baseURL string
 		l.Infof("no WAF signature matched (%d signatures checked)", res.Signatures)
 	}
 	return res, nil
+}
+
+// passiveHeaderVendor names the edge from headers it is safe to trust: a header
+// whose value *is* the vendor's own product name. Everything vaguer stays
+// behaviour-based, because naming the wrong WAF is worse than naming none.
+func passiveHeaderVendor(resps []kernel.Response) string {
+	// Longest first: "cloudflare turnstile" must not be reported as "cloudflare".
+	rules := []struct{ hdr, needle, name string }{
+		{"server", "cloudflare", "Cloudflare"},
+		{"cf-ray", "", "Cloudflare"},
+		{"x-akamai-transformed", "", "Akamai"},
+		{"server", "akamai", "Akamai"},
+		{"x-iinfo", "", "Imperva Incapsula"},
+		{"x-sucuri-id", "", "Sucuri CloudProxy"},
+		{"server", "sucuri", "Sucuri CloudProxy"},
+		{"x-amz-cf-id", "", "AWS CloudFront"},
+		{"x-amzn-waf-action", "", "AWS WAF"},
+		{"server", "awselb", "AWS Elastic Load Balancer"},
+		{"server", "barracuda", "Barracuda"},
+		{"x-cdn", "incapsula", "Imperva Incapsula"},
+		{"x-powered-by-plesk", "", "Plesk"},
+	}
+	for _, r := range resps {
+		for k, v := range r.Headers {
+			lk, lv := strings.ToLower(k), strings.ToLower(v)
+			for _, rule := range rules {
+				if lk != rule.hdr {
+					continue
+				}
+				if rule.needle == "" || strings.Contains(lv, rule.needle) {
+					return rule.name
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // blockBehaviour reports the first concrete sign that the hostile probe was

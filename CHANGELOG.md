@@ -1,5 +1,81 @@
 # Changelog
 
+## 3.2.2 — the four remaining findings from the 3.2.0 report
+
+Everything the 3.2.0 evaluation listed as still-open is now implemented and
+measured, not asserted.
+
+### Session resume actually resumes
+
+The report's finding: the session file was written but never read, so a second
+run re-sent all 22 requests. It now stores per-target state (findings plus the
+extraction result, keyed by the confirmed payload) and reads it back:
+
+```
+run 1  -u …/?id=1 -T users --dump --session-file=s.json   requests=1337
+run 2  -u …/?id=1 -T users --dump --session-file=s.json   requests=2
+       [INFO] resumed …/?id=1: 2 finding(s) from the session store
+       [INFO] resumed extraction for id from the session store (no requests spent)
+```
+
+The resumed run still writes the same CSV, and `--flush-session` wipes the store
+and scans again. Only findings and extracted rows are persisted: payloads and
+response bodies are not, because a stale fragment there would corrupt the next
+run.
+
+### Request statistics match the server
+
+Measured against a target that answers 302 once per URL: xqlmap reported **23**
+requests while the server logged **46**. Redirect hops were invisible to the
+counters because Go follows them inside `Do()`. The client now counts them:
+
+```
+xqlmap: requests=46            server access log: 46
+```
+
+### WAF vendor naming, without guessing
+
+* The kernel no longer names a vendor from a status code alone. A bare 403 used
+  to score against 29 signature tables because "403" appears in most of them.
+* `Server: Cloudflare` (capitalised) now matches: the header comparison was
+  case-sensitive on the value.
+* A `Server` header sent twice is joined instead of truncated — that is exactly
+  what a CDN in front of an app server does, and the second value was the one
+  that identified the edge.
+* Vendor-named edge headers (`cf-ray`, `x-iinfo`, `x-akamai-transformed`,
+  `x-sucuri-id`, `x-amzn-waf-action`, …) are recognised directly.
+* The Cloudflare block page ("Attention Required! | Cloudflare") is in the
+  catalogue even when no header identifies it.
+
+Result on a Cloudflare-shaped fixture: `WAF detected: Cloudflare (Cloudflare,
+Inc.) confidence=98%` with a suggested tamper chain. A generic 403 from nginx is
+still reported as behaviour-detected protection at 40 %, unnamed — because
+naming the wrong product is worse than naming none.
+
+### `-z/--mnemonics` is implemented
+
+23 mnemonics, each expanding to flags this binary really accepts:
+
+```
+$ xqlmap -z help
+mnemonic        expands to                                    description
+-z All          --technique=BEUSTQ --risk=2                   all techniques, both risk levels
+-z Bypass       --tamper=space2comment,randomcase,charencode  the usual WAF chain
+-z TablesDump   --dump                                        enumerate tables, then dump them
+…
+```
+
+A misspelled mnemonic fails and lists what exists, instead of silently doing
+nothing. `Dump` and `DumpAll` were deliberately not both created: one word that
+silently dumps the whole database is exactly the kind of surprise this project
+should not ship.
+
+### Tests
+
+`go test ./...` green; `go test -tags integration ./internal/scan/` green.
+New: resume (2), redirect statistics (2), WAF naming (4), mnemonics (5).
+Kernel Rust tests: 35 green. `PARITY.md` regenerated: 249 flags, 249 wired.
+
 ## 3.2.1 — extraction that tells the truth
 
 The 3.2.0 evaluation report ("deteksi bagus, ekstraksi lemah") was right. Detection

@@ -34,7 +34,9 @@ pub const SIGS: &[Sig] = &[
         name: "Cloudflare",
         vendor: "Cloudflare, Inc.",
         headers: &[("server", "cloudflare"), ("cf-ray", "")],
-        body: &[],
+        // The block page millions of sites serve without any header at all:
+        // "Attention Required! | Cloudflare".
+        body: &["attention required! | cloudflare", "attention required!"],
         status: &[403, 503],
         bypass: &["space2comment", "randomcase", "charencode"],
     },
@@ -308,7 +310,11 @@ pub fn layer_scan(r: &Resp, layer: &str, min_conf: u8) -> Vec<WafMatch> {
                     ev.push(format!("body contains '{}'", b));
                 }
             }
-            if s.status.contains(&r.status) && !s.body.is_empty() {
+            // The status code on its own names nothing: 403 on a hostile probe is
+            // what *every* WAF and half the plain web servers in the world return.
+            // It only contributes when a body string of this same vendor already
+            // matched, so it adds weight to a real hit instead of inventing one.
+            if score > 0 && s.status.contains(&r.status) && !s.body.is_empty() {
                 score += 15;
                 ev.push(format!("status {}", r.status));
             }

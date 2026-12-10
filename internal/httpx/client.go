@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xqlmap/xqlmap/internal/cli"
@@ -75,6 +76,7 @@ type Client struct {
 	opts     *cli.Options
 	ua       string
 	mu       sync.Mutex
+	hops     *hopCounter
 	limiter  chan struct{}
 	lastReq  time.Time
 	reqs     int64
@@ -190,8 +192,18 @@ func New(o *cli.Options) (*Client, error) {
 		protos.SetUnencryptedHTTP2(true)
 		tr.Protocols = &protos
 	}
+	hops := &hopCounter{}
 	if !o.FollowRedir {
 		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	} else {
+		// A redirect hop is a real HTTP request: Go follows it inside Do(), so it
+		// used to be invisible to the counters. A run against a target with a
+		// 302 on every URL reported 23 requests where the server logged 46, and
+		// the stats block is the one thing an operator uses to judge cost.
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error {
+			hops.add()
+			return nil
+		}
 	}
 	// --live-cookies: keep the server-side session across requests.
 	policy := CookiePolicy{
@@ -215,6 +227,7 @@ func New(o *cli.Options) (*Client, error) {
 	}
 	c := &Client{
 		hc:      hc,
+		hops:    hops,
 		opts:    o,
 		ua:      o.UserAgent,
 		limiter: make(chan struct{}, 1),
@@ -242,10 +255,26 @@ func (c *Client) UA() string {
 // *http.Client (form discovery, secondary fetches).
 func (c *Client) HTTPClient() *http.Client { return c.hc }
 
+// hopCounter counts redirect hops, which the client makes on our behalf outside
+// Do(). It is shared with the CheckRedirect closure created before the Client.
+type hopCounter struct{ n int64 }
+
+func (h *hopCounter) add() { atomic.AddInt64(&h.n, 1) }
+
+// hops returns how many redirect hops have been followed, and resets the count's
+// effect by reporting the total (Stats adds it once per call).
+func (h *hopCounter) load() int64 { return atomic.LoadInt64(&h.n) }
+
 // Stats reports request counters (for the summary line / JSON output).
 func (c *Client) Stats() (reqs, errs int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Every redirect hop is a request the server answered: without this a target
+	// that redirects once per URL reported half the real cost (23 vs 46 in a
+	// measured run).
+	if c.hops != nil {
+		return c.reqs + c.hops.load(), c.errs
+	}
 	return c.reqs, c.errs
 }
 
@@ -572,8 +601,11 @@ func (c *Client) once(ctx context.Context, method, rawURL, body string, extra ma
 		Hash:    hashBytes(data),
 	}
 	for k, v := range resp.Header {
+		// Join, do not truncate: a server that sends `Server` twice (a CDN in
+		// front of an app server does exactly that) must not have its second
+		// value — often the only one that identifies the edge — silently dropped.
 		if len(v) > 0 {
-			r.Headers[k] = v[0]
+			r.Headers[k] = strings.Join(v, ", ")
 		}
 	}
 	if loc := resp.Header.Get("Location"); loc != "" {

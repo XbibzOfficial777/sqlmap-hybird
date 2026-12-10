@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/xqlmap/xqlmap/internal/session"
 	"io"
 	"net/http"
 	"net/url"
@@ -58,6 +59,10 @@ type Runner struct {
 
 	// out is where human-facing output goes; nil means os.Stdout.
 	out io.Writer
+
+	// Session is the resume store (--session-file). Optional: a nil store means
+	// every run is independent, which is the default.
+	Session *session.Store
 }
 
 func New(o *cli.Options, l *logx.Logger) (*Runner, error) {
@@ -388,12 +393,32 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 			defer h2.Close()
 		}
 	}
+	// ---- resume: a target the previous run finished is not tested again
+	resume := map[string]session.TargetRecord{}
+	if r.Session != nil && !truthyOpt(r.Opts.Raw["flush-session"]) {
+		resume = r.Session.TargetRecords()
+		if len(resume) > 0 {
+			r.Log.Infof("resuming: %d target(s) have recorded state", len(resume))
+		}
+	}
 	seen := map[string]bool{}
 	for _, raw := range targets {
 		if seen[raw] {
 			continue
 		}
 		seen[raw] = true
+		if rec, ok := resume[raw]; ok && len(rec.DoneURLs) > 0 {
+			// The previous run reached a conclusion for this exact URL, including
+			// the conclusion "nothing injectable". Re-testing it is pure cost.
+			restored := detect.RestoreFindings(rec.Findings)
+			if len(restored) > 0 {
+				eng.AddFindings(restored)
+				r.Log.Infof("resumed %s: %d finding(s) from the session store", raw, len(restored))
+			} else {
+				r.Log.Infof("resumed %s: already tested, no findings recorded", raw)
+			}
+			continue
+		}
 		t, err := target.Parse(raw, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, r.Opts.Param, r.Opts.Skip)
 		if err == nil {
 			err = t.WithParamExclude(r.Opts.ParamExclude)
@@ -407,6 +432,16 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 			continue
 		}
 		eng.Scan(ctx, t)
+		if r.Session != nil {
+			rec := session.TargetRecord{
+				DoneURLs: []string{raw},
+				Findings: detect.FindingsJSON(eng.Findings()),
+				Updated:  time.Now().UTC().Format(time.RFC3339),
+			}
+			if err := r.Session.RecordTarget(raw, rec); err != nil {
+				r.Log.Debugf("session record %s: %v", raw, err)
+			}
+		}
 	}
 	rep.Findings = eng.Findings()
 	rep.Unreached = eng.Unreached()
@@ -454,16 +489,60 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 			en := &enum.Enumerator{Log: r.Log, HTTP: r.HTTP, Opts: r.Opts, Target: t,
 				Optimize:      truthyOpt(r.Opts.Raw["optimize"]),
 				PredictOutput: truthyOpt(r.Opts.Raw["predict-output"])}
-			if e, err := en.Run(ctx, best); err == nil {
+			// The payload is the cache key: extraction is only reusable while the
+			// confirmed payload is the same, because a different payload is a
+			// different oracle.
+			cacheKey := best.URL + "|" + best.Param + "|" + best.Payload
+			var restored *session.EnumRecord
+			if r.Session != nil {
+				for _, rec := range r.Session.TargetRecords() {
+					if rec.Enumeration != nil && rec.Enumeration.Payload == cacheKey {
+						restored = rec.Enumeration
+						break
+					}
+				}
+			}
+			var result *enum.Enumeration
+			var runErr error
+			if restored != nil && (len(restored.Rows) > 0 || len(restored.Tables) > 0) {
+				r.Log.Infof("resumed extraction for %s from the session store (no requests spent)", best.Param)
+				result = &enum.Enumeration{
+					DBMS: restored.DBMS, Tables: restored.Tables,
+					Columns: restored.Columns, Rows: restored.Rows,
+					Extra: map[string]string{"resumed": "true"},
+				}
+				// A resumed dump still owes the caller its file: writing reports is
+				// not part of "what we had to ask the target", so it happens for a
+				// cached result exactly as for a live one.
+				if td := restored.TablesDump; len(td) > 0 {
+					result.TablesDump = td
+				} else if restored.Table != "" && len(restored.Rows) > 0 {
+					result.TablesDump = []enum.TableDump{{Table: restored.Table, Columns: restored.Columns, Rows: restored.Rows}}
+				}
+			} else if e, err := en.Run(ctx, best); err == nil {
 				// The report must say which dialect the rows were read with, even
 				// when the finding itself was technique-only and carried no DBMS.
 				if e.DBMS == "" {
 					e.DBMS = best.DBMS
 				}
-				rep.Enumerated = append(rep.Enumerated, *e)
+				result = e
+				if r.Session != nil {
+					rec := r.Session.TargetRecords()[best.URL]
+					rec.Enumeration = &session.EnumRecord{
+						Payload: cacheKey, DBMS: e.DBMS, Tables: e.Tables,
+						Columns: e.Columns, Rows: e.Rows, Table: r.Opts.Table,
+						TablesDump: e.TablesDump,
+					}
+					if err := r.Session.RecordTarget(best.URL, rec); err != nil {
+						r.Log.Debugf("session enumeration: %v", err)
+					}
+				}
+			}
+			if result != nil {
+				rep.Enumerated = append(rep.Enumerated, *result)
 				if format := r.Opts.Raw["dump-format"]; format != "" || r.Opts.Raw["dump-file"] != "" ||
 					r.Opts.OutputDir != "" {
-					path, werr := report.WriteDump(e, r.Opts.OutputDir, time.Now().Format("20060102-150405"),
+					path, werr := report.WriteDump(result, r.Opts.OutputDir, time.Now().Format("20060102-150405"),
 						report.DumpOptions{
 							Format:  format,
 							Delim:   r.Opts.Raw["csv-del"],
@@ -478,7 +557,10 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 					}
 				}
 			} else {
-				r.Log.Warnf("enumeration: %v", err)
+				runErr = err
+			}
+			if runErr != nil {
+				r.Log.Warnf("enumeration: %v", runErr)
 			}
 		}
 	}

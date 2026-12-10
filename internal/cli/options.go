@@ -307,7 +307,21 @@ func Parse(argv []string) (*Options, error) { return parse(argv, false) }
 // parse is Parse with the option to skip target validation, which the config
 // loader needs: a saved configuration describes settings, not a target.
 func parse(argv []string, noTargetOK bool) (*Options, error) {
+	// Mnemonics first: they are spellings of other flags, so everything below
+	// sees exactly the argv the user would have typed longhand.
+	expanded, err := expandMnemonics(argv)
+	if err != nil {
+		return Defaults(), err
+	}
+	askedMnemonics := hadMnemonics(argv)
+	argv = expanded
 	o := Defaults()
+	if askedMnemonics {
+		// The token itself is gone after expansion; record it so "was --mnemonics
+		// supplied?" stays answerable, as for every other flag.
+		o.All["mnemonics"] = true
+		o.Raw["mnemonics"] = "true"
+	}
 	o.Argv = append([]string(nil), argv...)
 	sp := specs()
 	// Assign typed setters.
@@ -430,6 +444,13 @@ func parse(argv []string, noTargetOK bool) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { o.TrafficFile = v; return nil }
 		case "session-file":
 			sp[i].apply = func(o *Options, v string) error { o.SessionFile = v; return nil }
+		case "mnemonics":
+			sp[i].apply = func(o *Options, v string) error {
+				// Recorded, then expanded before parsing: a mnemonic is a spelling
+				// of other flags, so it must feed the same parser as they do.
+				o.Raw["mnemonics"] = v
+				return nil
+			}
 		case "flush":
 			sp[i].apply = func(o *Options, v string) error { o.Flush = truthy(v); return nil }
 		case "config":
@@ -732,6 +753,66 @@ func parse(argv []string, noTargetOK bool) (*Options, error) {
 	return o, nil
 }
 
+// errMnemonicsOnly tells main to print the table instead of scanning; it is not
+// a usage failure.
+var errMnemonicsOnly = errors.New("--mnemonics: print the mnemonic table")
+
+// IsMnemonicsOnly reports whether the run should print the table and exit.
+func IsMnemonicsOnly(err error) bool { return errors.Is(err, errMnemonicsOnly) }
+
+// rawBool reads a tri-state boolean out of the compatibility store.
+func rawBool(o *Options, key string) bool {
+	v := strings.ToLower(strings.TrimSpace(o.Raw[key]))
+	return v != "" && v != "false" && v != "0"
+}
+
+// expandMnemonics rewrites any -z/--mnemonics value into the flags it stands
+// for. Unknown names fail before a single request is made.
+// hadMnemonics reports whether argv asked for -z/--mnemonics at all.
+func hadMnemonics(argv []string) bool {
+	for _, a := range argv {
+		if a == "-z" || a == "--mnemonics" || strings.HasPrefix(a, "--mnemonics=") ||
+			(strings.HasPrefix(a, "-z") && len(a) > 2) {
+			return true
+		}
+	}
+	return false
+}
+
+func expandMnemonics(argv []string) ([]string, error) {
+	out := make([]string, 0, len(argv)+4)
+	for i := 0; i < len(argv); i++ {
+		a := argv[i]
+		var val string
+		var matched bool
+		switch {
+		case a == "-z" || a == "--mnemonics":
+			if i+1 >= len(argv) {
+				return nil, errors.New("-z/--mnemonics needs a mnemonic name (try -z help)")
+			}
+			i++
+			val, matched = argv[i], true
+		case strings.HasPrefix(a, "--mnemonics="):
+			val, matched = strings.TrimPrefix(a, "--mnemonics="), true
+		case strings.HasPrefix(a, "-z") && len(a) > 2:
+			val, matched = a[2:], true
+		}
+		if !matched {
+			out = append(out, a)
+			continue
+		}
+		if strings.EqualFold(val, "help") || strings.EqualFold(val, "list") {
+			return nil, errMnemonicsOnly
+		}
+		extra, err := ExpandMnemonic(val)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, extra...)
+	}
+	return out, nil
+}
+
 // setTimeoutSeconds implements --timeout in sqlmap's unit: seconds. Fractions are
 // accepted (sqlmap's argparse takes floats) and stored internally in ms.
 func setTimeoutSeconds(o *Options, v string) error {
@@ -879,6 +960,10 @@ func (o *Options) Validate() error {
 	// exercised without a real host.
 	if d := o.Raw["dummy"]; d != "" && d != "false" && o.URL == "" {
 		o.URL = "http://foo/bar?id=1"
+	}
+	// --mnemonics on its own is a request for the table, not a scan.
+	if rawBool(o, "mnemonics") && o.URL == "" && len(o.URLs) == 0 {
+		return errMnemonicsOnly
 	}
 	if o.URL == "" && len(o.URLs) == 0 && !o.Spider &&
 		o.Raw["bulk-file"] == "" && o.Raw["log-file"] == "" && o.Raw["google-dork"] == "" {

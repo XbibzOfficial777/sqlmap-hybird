@@ -18,7 +18,11 @@ func TestEveryUpstreamParameterParses(t *testing.T) {
 		upstream++
 		// A bool needs no value, anything else needs one.
 		arg := "--" + f.name
-		if f.kind != "bool" {
+		if f.name == "mnemonics" {
+			// A bool upstream, but it names a mnemonic: bare --mnemonics asks for
+			// the table, so the value-carrying spelling is the one to sweep.
+			arg = "--mnemonics=Tech"
+		} else if f.kind != "bool" {
 			// --header is a typed flag with its own syntax; everything else
 			// accepts a plain value.
 			arg += "=1"
