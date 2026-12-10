@@ -25,18 +25,16 @@ jobs:
         with: { go-version: "1.24" }
       - uses: dtolnay/rust-toolchain@stable
         with:
+          # Only the targets this runner can actually link. macOS needs
+          # osxcross and Windows fails against mingw's futex symbols, so both
+          # ship the portable (pure-Go) archive instead.
           targets: >-
             x86_64-unknown-linux-gnu,
-            aarch64-unknown-linux-gnu,
-            x86_64-unknown-linux-musl,
-            aarch64-unknown-linux-musl,
-            x86_64-apple-darwin,
-            aarch64-apple-darwin,
-            x86_64-pc-windows-gnu
+            aarch64-unknown-linux-gnu
       - name: Cross linkers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-mingw-w64-x86-64 musl-tools
+          sudo apt-get install -y gcc-aarch64-linux-gnu
       - name: Stage kernels
         run: ./scripts/build-kernel.sh all
         env:
@@ -44,9 +42,6 @@ jobs:
           TRIPLES: >-
             x86_64-unknown-linux-gnu
             aarch64-unknown-linux-gnu
-            x86_64-apple-darwin
-            aarch64-apple-darwin
-            x86_64-pc-windows-gnu
       - name: Build binaries (kernel linked + portable)
         run: ./scripts/build-all.sh
         env:

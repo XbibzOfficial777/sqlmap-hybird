@@ -184,7 +184,9 @@ jobs:
           - aarch64-unknown-linux-gnu
           - x86_64-unknown-linux-musl
           - aarch64-unknown-linux-musl
-          - x86_64-pc-windows-gnu
+    # Windows is not in the matrix: Rust's std needs WaitOnAddress/WakeByAddress*
+    # which mingw's ld cannot resolve, so the cgo build cannot link on a Linux
+    # runner. Windows users install the portable archive (see README).
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -201,7 +203,6 @@ jobs:
           case "${{ matrix.target }}" in
             aarch64-*-gnu)  sudo apt-get install -y gcc-aarch64-linux-gnu ;;
             *-musl)         sudo apt-get install -y musl-tools ;;
-            *-windows-gnu)  sudo apt-get install -y gcc-mingw-w64-x86-64 ;;
           esac
       - name: Build and stage
         run: ./scripts/build-kernel.sh

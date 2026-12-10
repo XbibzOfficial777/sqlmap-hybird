@@ -88,7 +88,13 @@ make lint-full      # adds clippy (needs >2 GB RAM)
 ```
 
 Requirements: **Go ≥ 1.24**, **Rust ≥ 1.85**, a C compiler (cgo), `make`.
-On Windows build inside WSL, or use the released `.exe` (MSYS2 toolchain).
+
+**Prebuilt archives:** Linux ships the full build (Rust kernel linked) *and* a
+portable one; macOS and Windows ship the portable build, because a stock Linux
+runner cannot link the kernel for those targets (osxcross / mingw futex
+symbols). `install.sh` picks the right archive automatically, and the portable
+build still detects injections through every non-kernel technique. Build from
+source on the target machine if you want the kernel there.
 
 ### Quick start
 
@@ -283,6 +289,13 @@ make lint         # gofmt + rustfmt + cek struktur + higiene repo
 
 Kebutuhan: **Go ≥ 1.24**, **Rust ≥ 1.85**, kompiler C (cgo), `make`.
 
+**Arsip siap pakai:** Linux menyediakan build penuh (kernel Rust ter-link)
+*dan* build portable; macOS dan Windows memakai build portable karena runner
+Linux biasa tidak bisa me-link kernel untuk target tersebut. `install.sh`
+memilih arsip yang tepat secara otomatis, dan build portable tetap mendeteksi
+injeksi lewat semua teknik yang tidak butuh kernel. Build dari source di mesin
+target bila ingin kernel di sana.
+
 ### Mulai cepat
 
 ```bash
@@ -438,6 +451,11 @@ make lint         # gofmt + rustfmt + 结构检查 + 仓库卫生
 ```
 
 依赖:**Go ≥ 1.24**、**Rust ≥ 1.85**、C 编译器(cgo)、`make`。
+
+**预编译包:** Linux 同时提供完整版本(Rust 内核已链接)与便携版本;macOS 和
+Windows 只提供便携版本,因为普通 Linux 构建机无法为这些目标链接内核。
+`install.sh` 会自动选择正确的包,便携版本仍可通过不依赖内核的检测技术发现
+注入。若需要这些平台上的内核,请在目标机器上源码编译。
 
 ### 快速开始
 
