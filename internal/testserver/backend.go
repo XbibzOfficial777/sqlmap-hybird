@@ -30,10 +30,20 @@ var backend = &backendState{
 var (
 	reCreateFn = regexp.MustCompile(`(?is)^CREATE\s+FUNCTION\s+(\w+)\s+RETURNS\s+\w+\s+SONAME\s+'([^']+)'$`)
 	reDropFn   = regexp.MustCompile(`(?is)^DROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?(\w+)$`)
-	reDumpfile = regexp.MustCompile(`(?is)^SELECT\s+0x([0-9a-f]+)\s+INTO\s+DUMPFILE\s+'(.*)'$`)
+	// The engine writes either a quoted path or CONCAT(@@plugin_dir, '/x.so');
+	// both are valid MySQL, so both must be understood here.
+	reDumpfile = regexp.MustCompile(`(?is)^SELECT\s+0x([0-9a-f]+)\s+INTO\s+DUMPFILE\s+(.+)$`)
 	reSelectFn = regexp.MustCompile(`(?is)^SELECT\s+(\w+)\('((?:[^']|'')*)'\)$`)
 	reConcat   = regexp.MustCompile(`(?is)^SELECT\s+'([^']*)'\s*\|\|\s*COALESCE\(\((.*)\),''\)\s*\|\|\s*'([^']*)'$`)
 )
+
+// pathBase returns the last element of a '/'-separated path.
+func pathBase(p string) string {
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
 
 // expandPath resolves the right-hand side of `INTO DUMPFILE`. The engine writes
 // `CONCAT(@@plugin_dir, '/xqlmap_udf.so')`, which is what MySQL accepts; the
@@ -106,7 +116,12 @@ func (b *backendState) execLocked(stmt string) (string, error) {
 	case reCreateFn.MatchString(stmt):
 		m := reCreateFn.FindStringSubmatch(stmt)
 		name, soname := m[1], m[2]
-		if _, ok := b.plugins[soname]; !ok {
+		// SONAME is matched by base name: the file was written to a full path.
+		_, ok := b.plugins[soname]
+		if !ok {
+			_, ok = b.plugins[pathBase(soname)]
+		}
+		if !ok {
 			return "", fmt.Errorf("Can't open shared library '%s' (errno: 2)", soname)
 		}
 		b.udfs[name] = soname

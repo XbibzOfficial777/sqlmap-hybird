@@ -144,15 +144,18 @@ jobs:
             curl -fsS "http://127.0.0.1:8099/product?id=1" >/dev/null && break
             sleep 0.2
           done
-          # error-based needs no kernel; the short interface must still find it
-          # and report it through its exit code
-          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=E
-          # the short interface must report the finding through its exit code
+          # Error-based detection needs no kernel. Exit code 1 means "found",
+          # which is success here, so it must be checked explicitly (the runner
+          # uses bash -e).
           set +e
+          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=E
+          engine=$?
           /tmp/shy "http://127.0.0.1:8099/product?id=1" >/dev/null
-          code=$?
+          shy=$?
           set -e
-          test "$code" -eq 1
+          echo "exit codes: engine=$engine shy=$shy"
+          test "$engine" -eq 1
+          test "$shy" -eq 1
 
   # Cross-compilation is the part of the release that historically broke: the
   # old job called a script that does not exist and requested a triple that
