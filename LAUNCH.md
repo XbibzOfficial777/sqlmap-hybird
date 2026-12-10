@@ -42,13 +42,16 @@ If any of those four is missing, fix that before spending a minute on promotion.
 
 **T−24h — prepare (do not announce yet)**
 
-- [ ] Cut a release. A repo with no release reads as "unfinished".
+- [x] Cut a release. A repo with no release reads as "unfinished".
+      **Done: v3.2.0** — 7 assets, kernel-linked for Linux (amd64/arm64) and
+      portable for macOS/Windows. Verified with `curl … | bash` on a clean `HOME`.
 - [ ] Run `./scripts/local-demo.sh` (or the quick start against `internal/testserver`)
       and record a 20–40 second terminal GIF: `--dbs` → `--dump`. Humans watch
       motion, not paragraphs.
 - [ ] Upload the social preview image (`assets/social-preview.png`, 1280×640) in
-      **Settings → General → Social preview**. Without it, every share of the link
-      shows a grey box.
+      **Settings → General → Social preview**. There is no GitHub API for this, so
+      it is a manual step. Without it, every share of the link shows the upstream
+      sqlmap logo, which is someone else's brand on your release.
 - [ ] Confirm the four quick-start commands actually work on a clean machine
       (Linux and macOS). A launch that dies on a broken install line is worse than
       no launch.
