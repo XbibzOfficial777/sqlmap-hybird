@@ -207,6 +207,10 @@ func (c *Client) UA() string {
 	return userAgents[c.rng.Intn(len(userAgents))]
 }
 
+// HTTPClient exposes the underlying client for callers that need a plain
+// *http.Client (form discovery, secondary fetches).
+func (c *Client) HTTPClient() *http.Client { return c.hc }
+
 // Stats reports request counters (for the summary line / JSON output).
 func (c *Client) Stats() (reqs, errs int64) {
 	c.mu.Lock()

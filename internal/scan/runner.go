@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"github.com/xqlmap/xqlmap/internal/kernel"
 	"github.com/xqlmap/xqlmap/internal/logx"
 	"github.com/xqlmap/xqlmap/internal/osx"
+	"github.com/xqlmap/xqlmap/internal/payload"
 	"github.com/xqlmap/xqlmap/internal/report"
 	"github.com/xqlmap/xqlmap/internal/shell"
 	"github.com/xqlmap/xqlmap/internal/spider"
@@ -67,6 +69,19 @@ func New(o *cli.Options, l *logx.Logger) (*Runner, error) {
 		return nil, err
 	}
 	return &Runner{Opts: o, Log: l, HTTP: h}, nil
+}
+
+// splitList splits a comma/space separated list, dropping empties.
+func splitList(v string) []string {
+	var out []string
+	for _, f := range strings.FieldsFunc(v, func(r rune) bool {
+		return r == ',' || r == ' ' || r == ';'
+	}) {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // truthyOpt reads a boolean out of the compatibility store.
@@ -125,6 +140,15 @@ func hostOf(raw string) string {
 // Run executes the pipeline and returns a report.
 func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	start := time.Now()
+	// --time-limit is a hard wall-clock budget: the run stops where it is and
+	// reports what it found so far, which is what a scheduled scan needs.
+	if limit, err := r.Opts.TimeLimit(); err != nil {
+		return nil, err
+	} else if limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
 	rep := &Report{Version: cli.Version, StartedAt: start, Stats: map[string]any{}}
 	defer r.HTTP.Close()
 
@@ -171,7 +195,11 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 
 	// ---- stage 1: WAF fingerprint on the primary target
 	var chain []string
-	if r.Opts.WAFDetect && len(targets) > 0 {
+	if truthyOpt(r.Opts.Raw["skip-waf"]) {
+		// --skip-waf: the operator already knows the target's defence, so the
+		// fingerprint probes would only add noise (and WAF log entries).
+		r.Log.Debugf("waf fingerprinting skipped (--skip-waf)")
+	} else if r.Opts.WAFDetect && len(targets) > 0 {
 		res, err := waf.Detect(ctx, r.HTTP, r.Log, targets[0])
 		if err != nil {
 			r.Log.Debugf("waf detect: %v", err)
@@ -239,9 +267,73 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		})
 	}
 
+	// --forms: a page with no query string hides its injection points in a form,
+	// so the forms are discovered and become targets of their own.
+	if truthyOpt(r.Opts.Raw["forms"]) {
+		for _, seed := range append([]string(nil), targets...) {
+			forms, ferr := target.FormsFromURL(r.HTTP.HTTPClient(), seed)
+			if ferr != nil {
+				r.Log.Warnf("--forms %s: %v", seed, ferr)
+				continue
+			}
+			for _, f := range forms {
+				var kv []string
+				for _, p := range f.Params {
+					kv = append(kv, p.Name+"="+p.Value)
+				}
+				encoded := strings.Join(kv, "&")
+				if f.Method == http.MethodGet {
+					sep := "?"
+					if strings.Contains(f.Action, "?") {
+						sep = "&"
+					}
+					targets = append(targets, f.Action+sep+encoded)
+					continue
+				}
+				targets = append(targets, f.Action)
+				r.Log.Infof("form %s %s (%d params) -- pass --data=%q to test it",
+					f.Method, f.Action, len(f.Params), encoded)
+			}
+		}
+	}
+
+	// --scope: a scan that touches URLs outside the operator's scope is a scope
+	// violation, so the filter is applied before anything is tested.
+	inScope, err := r.Opts.Scope()
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]string, 0, len(targets))
+	for _, t := range targets {
+		if inScope(t) {
+			kept = append(kept, t)
+		} else {
+			r.Log.Infof("out of scope, not tested: %s", t)
+		}
+	}
+	if len(kept) == 0 && len(targets) > 0 {
+		return nil, errors.New("--scope excluded every target")
+	}
+	targets = kept
+
 	// ---- stage 3: detection on every candidate
 	eng := detect.New(r.Log, r.HTTP, r.Opts)
 	eng.Chain = chain
+	// The payload-encoding flags are resolved once, here, so every technique sees
+	// the same wrapping.
+	eng.Wrap = &payload.Wrapper{
+		Base64:        truthyOpt(r.Opts.Raw["base64-parameter"]),
+		Base64Safe:    truthyOpt(r.Opts.Raw["base64-safe"]),
+		SkipURLEncode: truthyOpt(r.Opts.Raw["skip-url-encode"]),
+		SkipXMLEncode: truthyOpt(r.Opts.Raw["skip-xml-encode"]),
+		BinaryFields:  splitList(r.Opts.Raw["binary-fields"]),
+	}
+	if eng.Wrap.Base64Safe {
+		eng.Wrap.Base64 = true
+	}
+	// --optimize / --predict-output are extraction-side policies: they change how
+	// the blind loop orders and batches its questions, so they are handed to the
+	// enumerator below rather than to the detector.
 	if r.Opts.SecondURL != "" {
 		// The secondary page gets its own client: it must see the payload, not
 		// the primary target's cookies.
@@ -283,7 +375,9 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		best := rep.Findings[0]
 		t, err := target.Parse(best.URL, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, "", "")
 		if err == nil {
-			en := &enum.Enumerator{Log: r.Log, HTTP: r.HTTP, Opts: r.Opts, Target: t}
+			en := &enum.Enumerator{Log: r.Log, HTTP: r.HTTP, Opts: r.Opts, Target: t,
+				Optimize:      truthyOpt(r.Opts.Raw["optimize"]),
+				PredictOutput: truthyOpt(r.Opts.Raw["predict-output"])}
 			if e, err := en.Run(ctx, best); err == nil {
 				rep.Enumerated = append(rep.Enumerated, *e)
 				if format := r.Opts.Raw["dump-format"]; format != "" || r.Opts.Raw["dump-file"] != "" ||

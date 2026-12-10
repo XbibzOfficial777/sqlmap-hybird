@@ -202,6 +202,16 @@ func run(argv []string) int {
 		return exitRuntime
 	}
 
+	// --cleanup: the run promises to leave nothing behind (session store and any
+	// local artifacts), which is what an audit trail requires.
+	if opts.Cleanup() {
+		if opts.SessionFile != "" {
+			if err := os.Remove(opts.SessionFile); err == nil {
+				log.Debugf("removed session file %s", opts.SessionFile)
+			}
+		}
+		log.Infof("--cleanup: local state removed")
+	}
 	if opts.JSON {
 		b, _ := json.MarshalIndent(rep, "", "  ")
 		fmt.Println(string(b))

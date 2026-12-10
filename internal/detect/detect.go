@@ -57,6 +57,9 @@ type Engine struct {
 	// Second is the client for --second-url/--second-req (nil when unused).
 	Second *httpx.Client
 
+	// Wrap applies the payload-encoding flags (--base64-parameter and friends).
+	Wrap *payload.Wrapper
+
 	// Matcher holds the explicit true-branch criteria (--string/--not-string/
 	// --regexp/--code/--titles/--text-only). Nil means "compare structurally".
 	Matcher *Matcher
@@ -177,6 +180,19 @@ func (e *Engine) payload(in string) string {
 		} else {
 			e.Log.Debugf("structural rewrite failed: %v", err)
 		}
+	}
+	// --invalid-*: the probe's "1=2" side is substituted for something the target
+	// may find more palatable (a huge number, a logical expression, a string).
+	for _, kind := range []string{"invalid-bignum", "invalid-logical", "invalid-string"} {
+		if rawTruthy(e.Opts.Raw[kind]) {
+			out = payload.RewriteInvalid(out, kind)
+			break
+		}
+	}
+	// --base64-parameter/--base64-safe/--binary-fields change the encoding the
+	// target sees, so they are applied last: the syntax is already final.
+	if e.Wrap != nil {
+		out = e.Wrap.Apply(out, "")
 	}
 	if len(e.Chain) > 0 {
 		r, err := kernel.TamperApply(out, e.Chain, 0)

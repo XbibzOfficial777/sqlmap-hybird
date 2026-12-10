@@ -29,6 +29,13 @@ type Enumerator struct {
 	HTTP   *httpx.Client
 	Opts   *cli.Options
 	Target *target.Target
+
+	// Optimize (`--optimize`) batches the oracle questions: the binary search
+	// asks about character ranges instead of one code at a time.
+	Optimize bool
+	// PredictOutput (`--predict-output`) reorders the candidate set by how likely
+	// each character is in the column being read, which shortens the search.
+	PredictOutput bool
 }
 
 // searchLike wraps a LIKE pattern so a DBMS-specific escape does not change the
