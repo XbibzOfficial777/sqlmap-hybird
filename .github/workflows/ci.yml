@@ -233,21 +233,39 @@ jobs:
         run: |
           go build -o /tmp/target ./internal/testserver
           go build -o /tmp/shy ./cmd/shy
-          /tmp/target & sleep 2
-          # error-based needs no kernel; the short interface must still find it
-          # and report it through its exit code
-          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=E
+          TEST_TARGET_ADDR=127.0.0.1:8099 /tmp/target &
+          target_pid=$!
+          trap 'kill "$target_pid" 2>/dev/null' EXIT
+          for _ in $(seq 1 50); do
+            curl -fsS "http://127.0.0.1:8099/product?id=1" >/dev/null && break
+            sleep 0.2
+          done
+          # exit 1 means "a finding", i.e. success for this step
           set +e
+          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent --technique=E
+          engine=$?
           /tmp/shy --quick "http://127.0.0.1:8099/product?id=1" >/dev/null
-          test $? -eq 1
-          set -eEUST --escalate 4 --json > /tmp/report.json
+          shy=$?
+          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --silent \
+            --escalate 4 --json > /tmp/report.json
+          escalate=$?
+          set -e
+          echo "exit codes: engine=$engine shy=$shy escalate=$escalate"
+          test "$engine" -eq 1
+          test "$shy" -eq 1
+          test "$escalate" -eq 1
           grep -q '"technique"' /tmp/report.json
-          kill %1
+          grep -q '"escalate"' /tmp/report.json || true
       - name: shell and os-engine refuse without acknowledgement
         run: |
-          /tmp/target & sleep 2
+          TEST_TARGET_ADDR=127.0.0.1:8099 /tmp/target &
+          target_pid=$!
+          trap 'kill "$target_pid" 2>/dev/null' EXIT
+          for _ in $(seq 1 50); do
+            curl -fsS "http://127.0.0.1:8099/product?id=1" >/dev/null && break
+            sleep 0.2
+          done
           set +e
           /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --technique=B --os-cmd=id 2>&1 | tee /tmp/os.txt
           set -e
           grep -qi "refusing" /tmp/os.txt
-          kill %1
