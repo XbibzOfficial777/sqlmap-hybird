@@ -6,6 +6,9 @@ a release pipeline that is verified against what the installer actually download
 See [`OPERATIONS.md`](OPERATIONS.md) for deployment, exit codes and the
 destructive-capability checklist.
 
+<img width="2560" height="2560" alt="1187676" src="https://github.com/user-attachments/assets/71efcb72-7f08-44b8-a832-f941314da939" />
+
+
 A migration of
 [`sqlmap-xbibz`](https://github.com/XbibzOfficial777/sqlmap-xbibz) (sqlmap 1.10.6.12 +
 the "REVAMP v3.0" feature layer) into a native, single-binary tool.
