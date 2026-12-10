@@ -186,6 +186,12 @@ func (s *Shell) Query(ctx context.Context, query string) (string, error) {
 	}
 	raw, _ := res["raw"].(string)
 	raw = strings.TrimRight(raw, "\x00")
+	// --no-cast is honoured here: the cell is whatever the oracle produced.
+	strategy := "decimal"
+	if s.Opts.HexConvert {
+		strategy = "hex"
+	}
+	raw = castCell(raw, s.Opts.NoCast, strategy)
 	if q, ok := res["queries"].(float64); ok {
 		s.Log.Debugf("shell: %d oracle questions", int(q))
 	}

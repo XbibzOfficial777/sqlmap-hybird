@@ -115,3 +115,44 @@ func TestStateCountsAreReported(t *testing.T) {
 	}
 	t.Logf("flags: %d done, %d todo", done, todo)
 }
+
+// The documented command lines must keep working, including the spellings whose
+// internal option name differs (--dbs drives getDbs) and the short forms.
+func TestDocumentedCommandLinesParse(t *testing.T) {
+	lines := [][]string{
+		{"-u", "http://127.0.0.1/x", "--dbs"},
+		{"-u", "http://127.0.0.1/x", "--tables", "-D", "app"},
+		{"-u", "http://127.0.0.1/x", "--columns", "--table", "users"},
+		{"-u", "http://127.0.0.1/x", "--columns", "-T", "B", "--table", "users"},
+		{"-u", "http://127.0.0.1/x", "--dump-all"},
+		{"-u", "http://127.0.0.1/x", "--search", "pass,name", "--dump-all"},
+		{"-u", "http://127.0.0.1/x", "--banner", "--current-user", "--current-db", "--hostname", "--is-dba"},
+		{"-u", "http://127.0.0.1/x", "--users", "--passwords", "--privileges", "--roles"},
+		{"-u", "http://127.0.0.1/x", "--sql-query", "SELECT 1"},
+		{"-u", "http://127.0.0.1/x", "--file-read", "/etc/passwd", "--file-dest", "/tmp/p"},
+		{"-u", "http://127.0.0.1/x", "--sql-shell"},
+		{"-u", "http://127.0.0.1/x", "--wizard"},
+		{"-u", "http://127.0.0.1/x", "--tor", "--check-tor"},
+		{"-u", "http://127.0.0.1/x", "--csrf-token", "tok", "--forms"},
+		{"-u", "http://127.0.0.1/x", "--level=5", "--risk=3", "-v3", "--batch"},
+		{"-u", "http://127.0.0.1/x", "--tamper", "space2comment,between", "--technique", "B", "-o", "/tmp/out"},
+		{"-u", "http://127.0.0.1/x", "--os-pwn", "--os-shell", "--i-am-authorized"},
+		{"-u", "http://127.0.0.1/x", "--smart", "--mobile", "--eta", "--hex", "--binary"},
+	}
+	for _, argv := range lines {
+		if _, err := Parse(argv); err != nil {
+			t.Errorf("%v: %v", argv, err)
+		}
+	}
+}
+
+// Aliases must reach the same field, not a lookalike.
+func TestAliasesResolveToTheSameField(t *testing.T) {
+	o, err := Parse([]string{"-u", "http://127.0.0.1/x", "--dbs", "--tables", "--columns", "--dump-all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.EnumDBS || !o.EnumTables || !o.EnumColumns || !o.Dump {
+		t.Fatalf("aliases did not reach the enumerator fields: %+v", o)
+	}
+}

@@ -199,6 +199,21 @@ func (t *Target) Request(p Point, value, cookieHeader string) (string, string, s
 	}
 }
 
+// Duplicate appends `name=value` a second time, which is what HTTP parameter
+// pollution (--hpp) does: a backend that joins duplicate parameters then sees
+// the injected expression twice and evaluates it.
+func Duplicate(rawURL, body, name, value string) (string, string) {
+	pair := url.QueryEscape(name) + "=" + url.QueryEscape(value)
+	if body != "" {
+		return rawURL, body + "&" + pair
+	}
+	sep := "?"
+	if strings.Contains(rawURL, "?") {
+		sep = "&"
+	}
+	return rawURL + sep + pair, body
+}
+
 // String is a stable human label: method + url + params.
 func (t *Target) String() string {
 	var names []string

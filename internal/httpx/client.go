@@ -50,15 +50,16 @@ type Response struct {
 
 // Client wraps a pooled http.Client plus pacing and retry policy.
 type Client struct {
-	hc      *http.Client
-	opts    *cli.Options
-	ua      string
-	mu      sync.Mutex
-	limiter chan struct{}
-	lastReq time.Time
-	reqs    int64
-	errs    int64
-	rng     *rand.Rand
+	hc       *http.Client
+	opts     *cli.Options
+	ua       string
+	mu       sync.Mutex
+	limiter  chan struct{}
+	lastReq  time.Time
+	reqs     int64
+	errs     int64
+	safeTick int64
+	rng      *rand.Rand
 }
 
 var userAgents = []string{
@@ -119,6 +120,14 @@ func New(o *cli.Options) (*Client, error) {
 		Transport: tr,
 		Timeout:   time.Duration(o.TimeoutMS) * time.Millisecond,
 	}
+	if o.HTTP2 {
+		// Force HTTP/2 even for plain-http targets (h2c), which Go only does
+		// when the transport is told exactly one protocol.
+		var protos http.Protocols
+		protos.SetHTTP2(true)
+		protos.SetUnencryptedHTTP2(true)
+		tr.Protocols = &protos
+	}
 	if !o.FollowRedir {
 		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
@@ -178,6 +187,9 @@ func (c *Client) pace(ctx context.Context) error {
 // Do performs one request with retries. The body is always drained and closed.
 func (c *Client) Do(ctx context.Context, method, rawURL string, body string, extra map[string]string) *Response {
 	start := time.Now()
+	if err := c.maybeSafeProbe(ctx); err != nil {
+		return &Response{URL: rawURL, Err: err, Elapsed: time.Since(start)}
+	}
 	var lastErr error
 	attempts := c.opts.Retries + 1
 	for a := 0; a < attempts; a++ {
@@ -249,6 +261,33 @@ func retryable(err error) bool {
 		strings.Contains(s, "refused") || strings.Contains(s, "broken pipe")
 }
 
+// maybeSafeProbe implements --safe-url/--safe-freq: every N requests the client
+// first hits a known-healthy URL, which tells the user (and the retry policy)
+// whether the target is blocking *us* or is simply slow/down.
+func (c *Client) maybeSafeProbe(ctx context.Context) error {
+	o := c.opts
+	if len(o.SafeURLs) == 0 || o.SafeFreq <= 0 {
+		return nil
+	}
+	c.mu.Lock()
+	c.safeTick++
+	tick := c.safeTick
+	c.mu.Unlock()
+	freq := int64(o.SafeFreq)
+	if tick%freq != 0 {
+		return nil
+	}
+	target := o.SafeURLs[int(tick/freq-1)%len(o.SafeURLs)]
+	resp, err := c.once(ctx, http.MethodGet, target, "", nil)
+	if err != nil {
+		return fmt.Errorf("safe URL probe %s failed: %w", target, err)
+	}
+	if resp.Status >= 400 {
+		return fmt.Errorf("safe URL probe %s returned HTTP %d", target, resp.Status)
+	}
+	return nil
+}
+
 func (c *Client) once(ctx context.Context, method, rawURL, body string, extra map[string]string) (*Response, error) {
 	var rdr io.Reader
 	if body != "" {
@@ -259,10 +298,24 @@ func (c *Client) once(ctx context.Context, method, rawURL, body string, extra ma
 		return nil, err
 	}
 	req.Header.Set("User-Agent", c.UA())
+	if c.opts.Host != "" {
+		// --host rewrites the Host header without touching the dial address: the
+		// classic way to reach a virtual host through an IP.
+		req.Host = c.opts.Host
+	}
+	if c.opts.Referer != "" {
+		req.Header.Set("Referer", c.opts.Referer)
+	}
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 	if body != "" {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if c.opts.Chunked {
+			// A wrapped reader with unknown length makes Go send the body
+			// chunked instead of setting Content-Length.
+			req.Body = io.NopCloser(struct{ io.Reader }{strings.NewReader(body)})
+			req.ContentLength = -1
+		}
 	}
 	if c.opts.Cookie != "" {
 		req.Header.Set("Cookie", c.opts.Cookie)

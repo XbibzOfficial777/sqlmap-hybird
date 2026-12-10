@@ -62,6 +62,20 @@ type Options struct {
 	Table       string
 
 	// output
+	// --- request-shaping parity flags ---
+	HTTP2        bool     // --http2: force HTTP/2 (h2c for plain http)
+	Chunked      bool     // --chunked: chunked transfer-encoding
+	HPP          bool     // --hpp: HTTP parameter pollution
+	Host         string   // --host: override the Host header
+	Referer      string   // --referer: value for the Referer header
+	SafeURLs     []string // --safe-url: request a healthy URL every --safe-freq
+	SafeFreq     int      // --safe-freq: interval for the safe URL probe
+	FreshQueries bool     // --fresh-queries: ignore cached answers
+	NoCast       bool     // --no-cast: no type casting on extracted data
+	HexConvert   bool     // --hex: read data back as hexadecimal
+	NoEscape     bool     // --no-escape: no char escaping in payloads
+	ForceSSL     bool     // --force-ssl: upgrade http targets to https
+
 	OutputDir   string
 	JSON        bool
 	Silent      bool
@@ -160,12 +174,12 @@ func specs() []spec {
 		{"max-targets", "", "int", nil, "Cap tested candidates"},
 		{"min-score", "", "int", nil, "Minimum candidate score"},
 		{"dump-params", "", "bool", nil, "Print discovered params and exit"},
-		{"dbs", "", "bool", nil, "Enumerate databases"},
-		{"tables", "", "bool", nil, "Enumerate tables"},
-		{"columns", "", "bool", nil, "Enumerate columns"},
-		{"dump", "", "bool", nil, "Dump table entries"},
-		{"db", "", "string", nil, "Database name"},
-		{"table", "", "string", nil, "Table name"},
+		{"get-dbs", "", "bool", nil, "Enumerate databases"},
+		{"get-tables", "", "bool", nil, "Enumerate tables"},
+		{"get-columns", "", "bool", nil, "Enumerate columns"},
+		{"get-dump-all", "", "bool", nil, "Dump every table in the current database"},
+		{"db", "D", "string", nil, "Database name"},
+		{"table", "", "string", nil, "Table name (use -T only when --technique is not used)"},
 		{"output-dir", "", "string", nil, "Write results here"},
 		{"json", "", "bool", nil, "Machine-readable output"},
 		{"silent", "", "bool", nil, "Suppress banner and info"},
@@ -189,6 +203,19 @@ func specs() []spec {
 		{"selftest", "", "bool", nil, "Run engine self-test"},
 		{"doctor", "", "bool", nil, "Check environment and kernel"},
 		{"list-flags", "", "bool", nil, "Print every accepted flag and its wiring state"},
+		{"dump", "", "bool", nil, "Dump the current table (alias of --get-dump-all)"},
+		{"http2", "", "bool", nil, "Force HTTP/2 (h2c over plain http)"},
+		{"chunked", "", "bool", nil, "Send bodies with chunked transfer-encoding"},
+		{"hpp", "", "bool", nil, "Use HTTP parameter pollution"},
+		{"host", "", "string", nil, "Override the Host header"},
+		{"referer", "", "string", nil, "Value for the Referer header"},
+		{"safe-url", "", "list", nil, "Healthy URL to probe every --safe-freq requests"},
+		{"safe-freq", "", "int", nil, "Probe interval for --safe-url"},
+		{"fresh-queries", "", "bool", nil, "Ignore cached answers of previous runs"},
+		{"no-cast", "", "bool", nil, "Skip casting of extracted data"},
+		{"hex-convert", "", "bool", nil, "Extract data as hexadecimal"},
+		{"no-escape", "", "bool", nil, "Skip escaping of payload characters"},
+		{"force-ssl", "", "bool", nil, "Upgrade the target to https"},
 	}
 }
 
@@ -277,12 +304,17 @@ func Parse(argv []string) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { return setInt(&o.MinScore, v, 0, 100) }
 		case "dump-params":
 			sp[i].apply = func(o *Options, v string) error { o.DumpParams = truthy(v); return nil }
-		case "dbs":
+		// The upstream spellings, so `--get-dbs` etc. drive the same fields the
+		// enumerator reads. `--dump` is kept as an alias because it is the
+		// shorter form this project has always documented.
+		case "get-dbs":
 			sp[i].apply = func(o *Options, v string) error { o.EnumDBS = truthy(v); return nil }
-		case "tables":
+		case "get-tables":
 			sp[i].apply = func(o *Options, v string) error { o.EnumTables = truthy(v); return nil }
-		case "columns":
+		case "get-columns":
 			sp[i].apply = func(o *Options, v string) error { o.EnumColumns = truthy(v); return nil }
+		case "get-dump-all":
+			sp[i].apply = func(o *Options, v string) error { o.Dump = truthy(v); return nil }
 		case "dump":
 			sp[i].apply = func(o *Options, v string) error { o.Dump = truthy(v); return nil }
 		case "db":
@@ -342,6 +374,30 @@ func Parse(argv []string) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { o.Doctor = truthy(v); return nil }
 		case "list-flags":
 			sp[i].apply = func(o *Options, v string) error { o.ListFlags = truthy(v); return nil }
+		case "http2":
+			sp[i].apply = func(o *Options, v string) error { o.HTTP2 = truthy(v); return nil }
+		case "chunked":
+			sp[i].apply = func(o *Options, v string) error { o.Chunked = truthy(v); return nil }
+		case "hpp":
+			sp[i].apply = func(o *Options, v string) error { o.HPP = truthy(v); return nil }
+		case "host":
+			sp[i].apply = func(o *Options, v string) error { o.Host = v; return nil }
+		case "referer":
+			sp[i].apply = func(o *Options, v string) error { o.Referer = v; return nil }
+		case "safe-url":
+			sp[i].apply = func(o *Options, v string) error { o.SafeURLs = append(o.SafeURLs, v); return nil }
+		case "safe-freq":
+			sp[i].apply = func(o *Options, v string) error { return setInt(&o.SafeFreq, v, 1, 1<<20) }
+		case "fresh-queries":
+			sp[i].apply = func(o *Options, v string) error { o.FreshQueries = truthy(v); return nil }
+		case "no-cast":
+			sp[i].apply = func(o *Options, v string) error { o.NoCast = truthy(v); return nil }
+		case "hex-convert":
+			sp[i].apply = func(o *Options, v string) error { o.HexConvert = truthy(v); return nil }
+		case "no-escape":
+			sp[i].apply = func(o *Options, v string) error { o.NoEscape = truthy(v); return nil }
+		case "force-ssl":
+			sp[i].apply = func(o *Options, v string) error { o.ForceSSL = truthy(v); return nil }
 		}
 	}
 	index := map[string]*spec{}
@@ -383,6 +439,11 @@ func Parse(argv []string) (*Options, error) {
 		}
 		raw[name] = rawSpec
 	}
+	typed := map[string]*spec{}
+	for k, v := range index {
+		typed[k] = v
+	}
+	aliasSpecs(index, typed)
 	for _, f := range flagTable {
 		if f.short == "" {
 			continue
@@ -454,7 +515,11 @@ func Parse(argv []string) (*Options, error) {
 		o.All[strings.TrimLeft(name, "-")] = true
 		i++
 	}
-	return o, o.Validate()
+	if err := o.Validate(); err != nil {
+		return o, err
+	}
+	o.upgradeToSSL()
+	return o, nil
 }
 
 func setInt(dst *int, v string, lo, hi int) error {
@@ -478,6 +543,100 @@ func truthy(v string) bool {
 }
 
 // Validate checks the invariants the rest of the engine relies on.
+// flagAliases are the spellings sqlmap documents on its command line for
+// options whose internal name differs (upstream stores `getDbs`, the CLI is
+// `--dbs`). Each alias points at the option it drives, so the two spellings are
+// the same feature rather than two half-implemented ones.
+var flagAliases = map[string]string{
+	"dbs":            "get-dbs",
+	"tables":         "get-tables",
+	"columns":        "get-columns",
+	"dump-all":       "get-dump-all",
+	"search":         "search",
+	"users":          "get-users",
+	"passwords":      "get-password-hashes",
+	"privileges":     "get-privileges",
+	"roles":          "get-roles",
+	"schema":         "get-schema",
+	"count":          "get-count",
+	"comments":       "get-comments",
+	"statements":     "get-statements",
+	"current-user":   "get-current-user",
+	"current-db":     "get-current-db",
+	"hostname":       "get-hostname",
+	"banner":         "get-banner",
+	"is-dba":         "is-dba",
+	"sql-shell":      "sql-shell",
+	"db":             "db",
+	"table":          "table",
+	"common-tables":  "common-tables",
+	"common-columns": "common-columns",
+	"common-files":   "common-files",
+	"hex":            "hex-convert",
+	"binary":         "binary-fields",
+}
+
+// aliasSpecs resolves every alias to the spec it drives, adding the ones that
+// only exist under their documented name.
+func aliasSpecs(index map[string]*spec, typed map[string]*spec) {
+	for alias, target := range flagAliases {
+		if alias == target {
+			continue
+		}
+		// A typed spec is authoritative even when a generated Raw entry exists
+		// for the internal name: the typed field is what the engine reads.
+		if sp, ok := typed["--"+target]; ok {
+			index["--"+alias] = sp
+			continue
+		}
+		if sp, ok := index["--"+target]; ok {
+			index["--"+alias] = sp
+			continue
+		}
+		// The target is not a typed flag either: create a generic one so the
+		// alias still parses and lands in Raw under the documented name.
+		name := alias
+		index["--"+alias] = &spec{name: name, kind: "bool", apply: func(o *Options, v string) error {
+			o.Raw[name] = v
+			return nil
+		}}
+	}
+}
+
+// init syncs the generated table's `kind` with the typed specs: the parser and
+// the documentation must never disagree about whether a flag takes a value
+// (upstream stores a datatype, but `--safe-url=URL` is a string in practice).
+func init() {
+	byName := map[string]string{}
+	for _, sp := range specs() {
+		byName[sp.name] = sp.kind
+	}
+	for i := range flagTable {
+		if k, ok := byName[flagTable[i].name]; ok {
+			flagTable[i].kind = k
+		}
+	}
+}
+
+// upgradeToSSL implements --force-ssl: the target is dialled over TLS even when
+// the user gave a plain http URL (some front ends only redirect, and the
+// redirect loses the body of a POST).
+func (o *Options) upgradeToSSL() {
+	up := func(u string) string { return strings.Replace(u, "http://", "https://", 1) }
+	up = func(u string) string {
+		if strings.HasPrefix(strings.ToLower(u), "http://") {
+			return "https://" + u[len("http://"):]
+		}
+		return u
+	}
+	if o.ForceSSL && strings.HasPrefix(strings.ToLower(o.URL), "http://") {
+		o.URL = up(o.URL)
+	}
+	for i, u := range o.URLs {
+		o.URLs[i] = up(u)
+	}
+}
+
 func (o *Options) Validate() error {
 	if o.ShowHelp || o.ShowVersion || o.SelfTest || o.Doctor || o.ListFlags || o.Serve != "" {
 		return nil
