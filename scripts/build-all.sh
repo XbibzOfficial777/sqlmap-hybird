@@ -22,14 +22,17 @@ mkdir -p "$OUT"
 targets=(
   "linux   amd64  x86_64-linux-gnu-gcc      "
   "linux   arm64  aarch64-linux-gnu-gcc     "
-  "windows amd64  x86_64-w64-mingw32-gcc    "
 )
+# windows is portable-only: the mingw linker shipped on stock runners cannot
+# resolve the futex symbols (WaitOnAddress/WakeByAddress*) that Rust's std
+# needs, so a cgo build fails to link. install.sh prefers the full archive and
+# falls back to the portable one, so Windows users still get a binary.
 
 # macOS binaries are pure Go (no cgo): osxcross is not available on a stock
 # runner, and the old fallback looked for a compiler that never exists, so the
 # macOS artefacts were silently missing from every release. install.sh prefers
 # the full build and falls back to this one, so macOS users still get a binary.
-nogc_targets=("darwin amd64" "darwin arm64")
+nogc_targets=("darwin amd64" "darwin arm64" "windows amd64")
 
 fail=0
 

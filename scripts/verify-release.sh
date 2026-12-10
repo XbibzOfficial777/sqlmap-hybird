@@ -12,15 +12,16 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 VERSION="${XQLMAP_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo 3.1.0)}"
 VERSION="${VERSION#v}"
 
-# Every platform ships a portable build; the kernel-linked build is required
-# where a Linux runner can actually cross-compile it (macOS needs osxcross, so
-# those users install the portable build and the README says so).
+# Every platform ships a portable build. The kernel-linked build is required
+# only where a stock Linux runner can produce it: macOS needs osxcross and
+# Windows fails to link Rust's std against mingw's futex symbols, so those
+# platforms ship portable and the README says so.
 expected=()
 for pair in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64"; do
   set -- $pair
   expected+=("xqlmap_${VERSION}_$1_$2_nocgo.tar.gz")
 done
-for pair in "linux amd64" "linux arm64" "windows amd64"; do
+for pair in "linux amd64" "linux arm64"; do
   set -- $pair
   expected+=("xqlmap_${VERSION}_$1_$2.tar.gz")
 done
