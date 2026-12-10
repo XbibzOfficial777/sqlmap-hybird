@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,4 +105,65 @@ func TestAuthFlags(t *testing.T) {
 	if err := ntlm.ParseAuth(); err == nil {
 		t.Fatal("an unsupported auth type must say so, not fail silently")
 	}
+}
+
+func TestAuthFileFindsTheKeyNextToTheCertificate(t *testing.T) {
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "client.crt")
+	key := filepath.Join(dir, "client.key")
+	for _, p := range []string{cert, key} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o, _ := Parse([]string{"-u", "http://127.0.0.1/x", "--auth-file", cert})
+	gotCert, gotKey, err := o.AuthFromFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCert != cert || gotKey != key {
+		t.Fatalf("cert=%s key=%s", gotCert, gotKey)
+	}
+
+	// A combined PEM is valid: cert and key in the same file.
+	combined := filepath.Join(dir, "both.pem")
+	if err := os.WriteFile(combined, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o, _ = Parse([]string{"-u", "http://127.0.0.1/x", "--auth-file", combined})
+	c2, k2, err := o.AuthFromFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2 != k2 {
+		t.Fatalf("a combined PEM must be used for both: %s %s", c2, k2)
+	}
+
+	missing, _ := Parse([]string{"-u", "http://127.0.0.1/x", "--auth-file", dir + "/nope.pem"})
+	if _, _, err := missing.AuthFromFile(); err == nil {
+		t.Fatal("a missing --auth-file must be reported")
+	}
+}
+
+// --check-tor must never claim success when the traffic did not go through Tor.
+func TestCheckTorReportsNonTorExits(t *testing.T) {
+	srv := newLocalServer(t, `{"IsTor":false,"IP":"203.0.113.9"}`)
+	if msg, ok := CheckTor(t.Context(), "", srv); ok {
+		t.Fatalf("a non-Tor exit was reported as Tor: %s", msg)
+	}
+	srv2 := newLocalServer(t, `{"IsTor":true,"IP":"185.220.101.1"}`)
+	msg, ok := CheckTor(t.Context(), "", srv2)
+	if !ok {
+		t.Fatalf("a Tor exit was not recognised: %s", msg)
+	}
+}
+
+// newLocalServer serves one fixed body and returns its URL.
+func newLocalServer(t *testing.T, body string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
 }

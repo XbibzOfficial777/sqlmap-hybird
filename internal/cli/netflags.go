@@ -1,10 +1,15 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // CookieFlag is one `--load-cookies` entry. sqlmap accepts a file in
@@ -148,4 +153,65 @@ func (o *Options) ParseAuth() error {
 		return fmt.Errorf("--auth-type: unknown type %q (basic, digest, bearer)", typ)
 	}
 	return nil
+}
+
+// AuthFromFile implements --auth-file: a PEM certificate plus key used for mutual
+// TLS. The key is looked for next to the certificate (`<file>.key`,
+// strings.TrimSuffix(file, ".crt")+".key"), which is how such files ship; a
+// combined PEM (cert and key in one file) is valid too.
+func (o *Options) AuthFromFile() (certPath, keyPath string, err error) {
+	f := strings.TrimSpace(o.Raw["auth-file"])
+	if f == "" {
+		return "", "", nil
+	}
+	if _, statErr := os.Stat(f); statErr != nil {
+		return "", "", fmt.Errorf("--auth-file: %w", statErr)
+	}
+	for _, cand := range []string{f + ".key", f + ".pem", strings.TrimSuffix(f, ".crt") + ".key"} {
+		if cand == f {
+			continue
+		}
+		if _, statErr := os.Stat(cand); statErr == nil {
+			return f, cand, nil
+		}
+	}
+	return f, f, nil
+}
+
+// CheckTor implements --check-tor: fetch a probe through the configured proxy and
+// confirm the exit really is Tor. A direct connection is the failure this flag
+// exists to catch, because testing a target directly after asking for anonymity
+// is the worst possible outcome.
+func CheckTor(ctx context.Context, proxyURL, probeURL string) (string, bool) {
+	if probeURL == "" {
+		probeURL = "https://check.torproject.org/api/ip"
+	}
+	transport := &http.Transport{}
+	if proxyURL != "" {
+		u, err := url.Parse(proxyURL)
+		if err != nil {
+			return fmt.Sprintf("--check-tor: bad proxy %q: %v", proxyURL, err), false
+		}
+		transport.Proxy = http.ProxyURL(u)
+	}
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+	if err != nil {
+		return fmt.Sprintf("--check-tor: %v", err), false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Sprintf("--check-tor: no answer through the proxy: %v", err), false
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Sprintf("--check-tor: probe returned HTTP %d", resp.StatusCode), false
+	}
+	body := string(b)
+	if strings.Contains(body, `"IsTor":true`) || strings.Contains(body, `"IsTor": true`) {
+		return "--check-tor: traffic exits through Tor", true
+	}
+	return fmt.Sprintf("--check-tor: the proxy answers but this is NOT a Tor exit: %s",
+		strings.TrimSpace(body)), false
 }

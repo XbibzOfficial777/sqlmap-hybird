@@ -99,6 +99,17 @@ func New(o *cli.Options) (*Client, error) {
 		InsecureSkipVerify: o.Insecure,
 		MinVersion:         tls.VersionTLS12,
 	}
+	// --auth-file: a client certificate for mutual TLS. Loading it here means a
+	// bad pair fails at startup instead of on the first request.
+	if certPath, keyPath, err := o.AuthFromFile(); err != nil {
+		return nil, err
+	} else if certPath != "" {
+		crt, err := tls.LoadX509KeyPair(certPath, keyPath)
+		if err != nil {
+			return nil, fmt.Errorf("--auth-file: %w", err)
+		}
+		tlsCfg.Certificates = []tls.Certificate{crt}
+	}
 	var p func(*http.Request) (*url.URL, error)
 	var dial func(context.Context, string, string) (net.Conn, error)
 	// --proxy-file rotates proxies: every request picks the next one, which is how
@@ -181,6 +192,26 @@ func New(o *cli.Options) (*Client, error) {
 	}
 	if !o.FollowRedir {
 		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	// --live-cookies: keep the server-side session across requests.
+	policy := CookiePolicy{
+		Live:      atoiOr(o.Raw["live-cookies"], 0) != 0 || truthyP(o.Raw["live-cookies"]),
+		DropSet:   truthyP(o.Raw["drop-set-cookie"]),
+		IgnorePrx: truthyP(o.Raw["ignore-proxy"]),
+	}
+	if jar, jerr := policy.Jar(); jerr == nil && jar != nil {
+		hc.Jar = jar
+	}
+	if policy.IgnorePrx && p != nil {
+		// Wrap the proxy selector so loopback never leaves the host.
+		inner := p
+		p = func(r *http.Request) (*url.URL, error) {
+			if !policy.ShouldProxy(r.URL.String()) {
+				return nil, nil
+			}
+			return inner(r)
+		}
+		tr.Proxy = p
 	}
 	c := &Client{
 		hc:      hc,
@@ -344,6 +375,15 @@ func (c *Client) record(method, rawURL, body string, extra map[string]string, r 
 		rec.Error = r.Err.Error()
 	}
 	fn(rec)
+}
+
+// truthyP reads a boolean flag value.
+func truthyP(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "0", "false", "no", "off":
+		return false
+	}
+	return true
 }
 
 // atoiOr parses an int, falling back to def on anything unparseable.

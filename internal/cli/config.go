@@ -63,7 +63,7 @@ func (o *Options) typedAsRaw() map[string]string {
 	set("method", o.Method)
 	set("param", o.Param)
 	set("skip", o.Skip)
-	set("technique", o.Technique)
+
 	set("dbms", o.DBMS)
 	set("proxy", o.Proxy)
 	set("proxy-user", o.ProxyUser)
@@ -87,11 +87,16 @@ func (o *Options) typedAsRaw() map[string]string {
 	setB("i-am-authorized", o.Authorized)
 	setB("force-ssl", o.ForceSSL)
 	setB("shell", o.Shell)
-	if o.Level != 1 && o.All["level"] {
+	// The wizard sets values without a command-line flag behind them, so a
+	// non-default value is reason enough to save it.
+	if o.Level != 1 {
 		m["level"] = fmt.Sprint(o.Level)
 	}
-	if o.Risk != 1 && o.All["risk"] {
+	if o.Risk != 1 {
 		m["risk"] = fmt.Sprint(o.Risk)
+	}
+	if o.Technique != "" && o.Technique != "BEUSTQ" {
+		m["technique"] = o.Technique
 	}
 	if o.Threads != 10 && o.All["threads"] {
 		m["threads"] = fmt.Sprint(o.Threads)

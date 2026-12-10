@@ -59,6 +59,15 @@ type Engine struct {
 
 	// Wrap applies the payload-encoding flags (--base64-parameter and friends).
 	Wrap *payload.Wrapper
+	// lastBody holds the most recent response body, populated only under
+	// --parse-errors.
+	lastBody string
+	// Hooks runs the --preprocess script.
+	Hooks HookRunner
+	// BaseCtx is the run's context, used by hooks.
+	BaseCtx context.Context
+
+	// Matcher holds the explicit true-branch criteria
 
 	// Matcher holds the explicit true-branch criteria (--string/--not-string/
 	// --regexp/--code/--titles/--text-only). Nil means "compare structurally".
@@ -189,6 +198,22 @@ func (e *Engine) payload(in string) string {
 			break
 		}
 	}
+	// --parse-errors: a DBMS error in the page is the fastest diagnostic when a
+	// payload is rejected, so it is surfaced at debug level with the payload.
+	if e.parseErrors() && e.lastBody != "" {
+		if snip := ErrorSnippet(e.lastBody); snip != "" {
+			e.Log.Debugf("dbms error: %s", snip)
+		}
+	}
+	// --preprocess: a script gets the last word before the payload leaves, which
+	// is how a target-specific mangling is handled without code changes.
+	if h := e.Opts.Raw["preprocess"]; h != "" && e.Hooks != nil {
+		if rewritten, err := e.Hooks.Preprocess(e.ctx(), h, out); err == nil {
+			out = rewritten
+		} else {
+			e.Log.Debugf("--preprocess: %v", err)
+		}
+	}
 	// --base64-parameter/--base64-safe/--binary-fields change the encoding the
 	// target sees, so they are applied last: the syntax is already final.
 	if e.Wrap != nil {
@@ -234,7 +259,13 @@ func (e *Engine) fire(ctx context.Context, t *target.Target, p target.Point, val
 		extra["Cookie"] = ck
 	}
 	e.Log.Payload(value)
-	return e.HTTP.Do(ctx, t.Method, u, body, extra)
+	r := e.HTTP.Do(ctx, t.Method, u, body, extra)
+	if e.parseErrors() && r != nil && len(r.Body) > 0 {
+		// Kept only when asked for: the body of every request is not something to
+		// hold on to otherwise.
+		e.lastBody = string(r.Body)
+	}
+	return r
 }
 
 // Scan runs the enabled techniques against every injection point.
@@ -763,3 +794,19 @@ func min(a, b int) int {
 
 var _ = sha256.Sum256
 var _ = binary.BigEndian
+
+// parseErrors reports whether --parse-errors was given.
+func (e *Engine) parseErrors() bool { return parseErrorsFlag(e.Opts) }
+
+// HookRunner runs the preprocess hook.
+type HookRunner interface {
+	Preprocess(ctx context.Context, script, payload string) (string, error)
+}
+
+// ctx returns the run context, or a background one in tests.
+func (e *Engine) ctx() context.Context {
+	if e.BaseCtx != nil {
+		return e.BaseCtx
+	}
+	return context.Background()
+}

@@ -18,8 +18,10 @@ import (
 
 	"github.com/xqlmap/xqlmap/internal/api"
 	"github.com/xqlmap/xqlmap/internal/cli"
+	"github.com/xqlmap/xqlmap/internal/enum"
 	"github.com/xqlmap/xqlmap/internal/kernel"
 	"github.com/xqlmap/xqlmap/internal/logx"
+	"github.com/xqlmap/xqlmap/internal/report"
 	"github.com/xqlmap/xqlmap/internal/scan"
 	"github.com/xqlmap/xqlmap/internal/session"
 )
@@ -97,6 +99,15 @@ func run(argv []string) int {
 		fmt.Fprint(os.Stderr, cli.Help())
 		return exitUsage
 	}
+	// --wizard: ask for what is missing. It runs only when something actually is
+	// missing, so `--wizard -u <url>` behaves like a confirmation rather than an
+	// interrogation.
+	if opts.Wizard && opts.URL == "" {
+		if err := opts.RunWizard(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "xqlmap: %v\n", err)
+			return exitUsage
+		}
+	}
 	// -c/--config-file is applied before anything reads the options: the file
 	// holds the settings of a run, and the command line wins where they overlap.
 	if cfg := opts.Raw["config-file"]; cfg != "" {
@@ -170,6 +181,70 @@ func run(argv []string) int {
 
 	if !opts.Silent {
 		log.Banner(cli.Version, kver)
+	}
+	// --check-tor proves the anonymity the operator asked for before a single
+	// request reaches the target.
+	if rawTruthy(opts.Raw["check-tor"]) {
+		msg, ok := cli.CheckTor(context.Background(), opts.TorProxy(), "")
+		if ok {
+			log.Infof("%s", msg)
+		} else {
+			log.Critf("%s", msg)
+			return exitRuntime
+		}
+	}
+	// --check-internet answers "is my host even online" before a scan explains a
+	// target as unreachable, which is the usual reason for a failed run.
+	if rawTruthy(opts.Raw["check-internet"]) {
+		msg, ok := cli.CheckInternet(context.Background())
+		if ok {
+			log.Infof("%s", msg)
+		} else {
+			log.Warnf("%s", msg)
+			return exitRuntime
+		}
+	}
+
+	// --purge: throw the stored session away before anything is reused from it.
+	if rawTruthy(opts.Raw["purge"]) {
+		if removed, err := enum.PurgeSession(opts.SessionFile); err != nil {
+			log.Warnf("%v", err)
+		} else if removed {
+			log.Infof("session purged")
+		}
+	}
+	// --offline: describe the run without sending anything. It is the only mode
+	// that makes a plan reviewable before it touches a live host.
+	if rawTruthy(opts.Raw["offline"]) {
+		fmt.Fprint(os.Stdout, report.OfflineNote(report.OfflineOpts{
+			URL:         opts.URL,
+			Method:      opts.Method,
+			Payload:     report.BarePayload(strings.Join(os.Args, " ")),
+			Description: opts.Raw["offline"],
+		}))
+		return exitOK
+	}
+	// --google-page: a saved result page is read as context for the dork, never
+	// fetched. Reading it is enough to list the candidate targets.
+	if page := opts.Raw["google-page"]; page != "" {
+		html, err := os.ReadFile(page)
+		if err != nil {
+			log.Critf("--google-page: %v", err)
+			return exitUsage
+		}
+		g := report.ParseGooglePage(string(html))
+		log.Infof("dork: %s (%d result(s))", g.Dork, len(g.Results))
+		for _, u := range g.Results {
+			log.Debugf("candidate: %s", u)
+		}
+		if len(g.Results) == 0 {
+			log.Warnf("no result URLs in %s", page)
+		}
+		if len(g.Results) > 0 {
+			// The saved page already names the targets, so the scan proceeds
+			// against them without a -u on the command line.
+			opts.URLs = append(opts.URLs, g.Results...)
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -402,4 +477,26 @@ func doPurge(l *logx.Logger, opts *cli.Options) int {
 		l.Infof("nothing to purge (no --session-file or --output-dir)")
 	}
 	return exitOK
+}
+
+// writeResults renders the findings as JSONL (or CSV when the name ends in .csv)
+// for `--results-file`.
+func writeResults(path string, rep *scan.Report) error {
+	var b strings.Builder
+	if strings.HasSuffix(strings.ToLower(path), ".csv") {
+		b.WriteString("url,param,technique,dbms,confidence,payload\n")
+		for _, f := range rep.Findings {
+			fmt.Fprintf(&b, "%q,%q,%q,%q,%d,%q\n", f.URL, f.Param, f.Technique, f.DBMS, f.Confidence, f.Payload)
+		}
+		return os.WriteFile(path, []byte(b.String()), 0o640)
+	}
+	for _, f := range rep.Findings {
+		line, err := json.Marshal(f)
+		if err != nil {
+			return err
+		}
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o640)
 }

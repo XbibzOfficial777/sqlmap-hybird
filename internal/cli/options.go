@@ -112,8 +112,10 @@ type Options struct {
 	Silent      bool
 	Verbose     int
 	SessionFile string
-	Flush       bool
-	ConfigFile  string
+	// TmpDir is the scratch directory resolved from --tmp-dir (empty = OS temp).
+	TmpDir     string
+	Flush      bool
+	ConfigFile string
 
 	Serve    string // --server host:port: run the REST API
 	APIKey   string // --api-key: bearer token required in API mode
@@ -127,6 +129,7 @@ type Options struct {
 	DryRunOS         bool   // print the execution plan without sending anything
 	Authorized       bool   // explicit acknowledgement required by --os-cmd/--os-shell
 	Shell            bool   // --shell: interactive SQL console over a confirmed injection
+	Wizard           bool   // --wizard: ask for the missing target and settings
 	ListFlags        bool   // --list-flags: print the full compatibility matrix
 	ShowHelp         bool
 	ShowVersion      bool
@@ -243,6 +246,7 @@ func specs() []spec {
 		{"selftest", "", "bool", nil, "Run engine self-test"},
 		{"doctor", "", "bool", nil, "Check environment and kernel"},
 		{"list-flags", "", "bool", nil, "Print every accepted flag and its wiring state"},
+
 		{"dump", "", "bool", nil, "Dump the current table (alias of --get-dump-all)"},
 		{"http2", "", "bool", nil, "Force HTTP/2 (h2c over plain http)"},
 		{"chunked", "", "bool", nil, "Send bodies with chunked transfer-encoding"},
@@ -439,6 +443,12 @@ func parse(argv []string, noTargetOK bool) (*Options, error) {
 			sp[i].apply = func(o *Options, v string) error { o.Authorized = truthy(v); return nil }
 		case "shell":
 			sp[i].apply = func(o *Options, v string) error { o.Shell = truthy(v); return nil }
+		case "sql-shell":
+			// sqlmap's spelling for the interactive console: the same feature as
+			// --shell here, so both reach the same field.
+			sp[i].apply = func(o *Options, v string) error { o.Shell = truthy(v); return nil }
+		case "wizard":
+			sp[i].apply = func(o *Options, v string) error { o.Wizard = truthy(v); return nil }
 		case "selftest":
 			sp[i].apply = func(o *Options, v string) error { o.SelfTest = truthy(v); return nil }
 		case "doctor":
@@ -725,6 +735,8 @@ var flagAliases = map[string]string{
 	"common-columns": "common-columns",
 	"common-files":   "common-files",
 	"hex":            "hex-convert",
+	"force-s-s-l":    "force-ssl",
+	"gpage":          "google-page",
 	"binary":         "binary-fields",
 }
 
@@ -794,11 +806,17 @@ func (o *Options) Validate() error {
 	// target. Anything else does.
 	if o.ShowHelp || o.ShowVersion || o.SelfTest || o.Doctor || o.ListFlags || o.Serve != "" ||
 		o.Raw["list-tampers"] != "" || o.Raw["dependencies"] != "" ||
-		o.Raw["save-config"] != "" || o.Raw["purge"] != "" {
+		o.Raw["save-config"] != "" || o.Raw["purge"] != "" || o.Wizard ||
+		o.Raw["offline"] != "" || o.Raw["google-page"] != "" {
 		return nil
 	}
 	// A target can come from the command line, a bulk list, a captured log, or
 	// the spider's seed; only when none of those apply is this a usage error.
+	// --dummy is upstream's self-test target: it exists so a fresh install can be
+	// exercised without a real host.
+	if d := o.Raw["dummy"]; d != "" && d != "false" && o.URL == "" {
+		o.URL = "http://foo/bar?id=1"
+	}
 	if o.URL == "" && len(o.URLs) == 0 && !o.Spider &&
 		o.Raw["bulk-file"] == "" && o.Raw["log-file"] == "" && o.Raw["google-dork"] == "" {
 		return errors.New("no target given: use -u <url>, a positional URL, or --spider with a seed")

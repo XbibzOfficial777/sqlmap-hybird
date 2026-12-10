@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/xqlmap/xqlmap/internal/cli"
+	"github.com/xqlmap/xqlmap/internal/enum"
 	"github.com/xqlmap/xqlmap/internal/shell"
 )
 
@@ -28,6 +29,9 @@ type Runner struct {
 	Out        func(format string, a ...any)
 	DBMS       string // normalised dialect name
 	Authorized bool
+	// QueryFn overrides the statement channel (tests, and callers that already
+	// hold a prepared channel).
+	QueryFn QueryFunc
 }
 
 // Requests reports whether the command line asks for any statement-level work.
@@ -142,6 +146,9 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	if r.metadataRequested() {
 		did = true
+		if err := r.CommonProbe(ctx); err != nil {
+			r.Out("[WARN] common probe: %v\n", err)
+		}
 		if err := r.Metadata(ctx); err != nil {
 			return err
 		}
@@ -271,9 +278,41 @@ func (r *Runner) Metadata(ctx context.Context) error {
 			r.Out("[WARN] %s: %v\n", it.label, err)
 			continue
 		}
+		if it.flag == "passwords" {
+			r.reportHashes(strings.TrimSpace(out))
+			continue
+		}
 		r.Out("%s: %s\n", it.label, strings.TrimSpace(out))
 	}
 	return nil
+}
+
+// reportHashes prints a password dump with each digest classified, and says
+// explicitly when cracking is off (`--disable-hashing`) instead of leaving the
+// operator wondering why nothing was tried.
+func (r *Runner) reportHashes(raw string) {
+	entries := ParseHashDump(raw)
+	if len(entries) == 0 {
+		r.Out("password hashes: %s\n", raw)
+		return
+	}
+	total, byKind := HashStats(entries)
+	r.Out("password hashes: %d entr%s\n", total, plural(total))
+	for _, k := range SortedKinds(byKind) {
+		r.Out("  %s: %d\n", k, byKind[k])
+	}
+	r.Out("%s", FormatHashReport(entries))
+	off := r.Opts.Raw["disable-hashing"]
+	if !enum.HashingAllowed(off != "" && off != "false" && off != "0") {
+		r.Out("[INFO] --disable-hashing: digests reported as-is, no crack attempted\n")
+	}
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return "y"
+	}
+	return "ies"
 }
 
 // aliases maps the short flag sqlmap documents to the long one it stores.

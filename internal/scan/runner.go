@@ -125,6 +125,26 @@ func prepareNetworkFlags(o *cli.Options, l *logx.Logger) error {
 			}
 		}
 	}
+	// --msf-path and --tmp-dir are validated here so a typo is a startup error
+	// rather than a failure halfway through an extraction.
+	if _, err := report.MSFPath(o.Raw["msf-path"]); err != nil {
+		return err
+	}
+	if dir, err := enum.ResolveTmpDir(o.Raw["tmp-dir"]); err != nil {
+		return err
+	} else if dir != "" {
+		o.TmpDir = dir
+	}
+	if _, _, err := o.AuthFromFile(); err != nil {
+		return err
+	}
+	// --murphy-rate only accepts 2..100; a bad value is a usage error.
+	if _, err := enum.ParseMurphyRate(o.Raw["murphy-rate"]); err != nil {
+		return err
+	}
+	if o.Raw["force-dns"] != "" {
+		l.Debugf("--force-dns: resolver pinned to parameter %q", o.Raw["force-dns"])
+	}
 	return o.ParseAuth()
 }
 
@@ -156,6 +176,15 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	if r.Opts.BulkErr != nil {
 		return nil, r.Opts.BulkErr
 	}
+	// --har-file: a recorded browser session is a target list.
+	if har := r.Opts.Raw["har-file"]; har != "" {
+		urls, err := target.URLsFromHAR(har)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, urls...)
+		r.Log.Debugf("har file %s: %d target(s)", har, len(urls))
+	}
 	// -r/--request-file describes the whole request (method, body, headers,
 	// cookies), so it replaces the individual -u/-d/-H/-C flags instead of
 	// competing with them.
@@ -181,6 +210,10 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	if len(targets) == 0 && !r.Opts.Spider {
 		return nil, errors.New("no targets to scan")
 	}
+
+	// Advanced techniques state their preconditions before anything runs, so a
+	// missing piece is visible at the top of the log instead of at the end.
+	osx.EmitAdvancedNotes(r.Opts, r.Log)
 
 	// ---- stage 0: import original sqlmap tamper scripts (Rust parses the AST-lite)
 	if r.Opts.TamperImport != "" {
@@ -319,6 +352,8 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	// ---- stage 3: detection on every candidate
 	eng := detect.New(r.Log, r.HTTP, r.Opts)
 	eng.Chain = chain
+	eng.BaseCtx = ctx
+	eng.Hooks = httpx.HookFunc(httpx.Preprocess)
 	// The payload-encoding flags are resolved once, here, so every technique sees
 	// the same wrapping.
 	eng.Wrap = &payload.Wrapper{

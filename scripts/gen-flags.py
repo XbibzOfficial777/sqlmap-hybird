@@ -48,12 +48,23 @@ BOOL_HINTS = {
     "repair", "shLib", "evalCode", "abortOnEmpty", "commonTables", "commonColumns",
     "commonFiles", "dummy", "disableHashing", "disablePrecon", "extensiveFp", "fingerprint",
     "getAll", "wafBypass", "auto", "spider", "osCmd", "osShell", "fingerprint",
-    "banner", "currentUser", "currentDb",
+    "banner", "currentUser", "currentDb", "forceSSL",
     "osPwn", "osSmb", "osBof", "fileRead", "fileWrite", "regRead", "regAdd", "regDel",
 }
 
 
+# Upstream spells a few switches differently from their camelCase key: --gpage,
+# --har and --tor-type are not simple kebabs. Without this the documented
+# spelling would be rejected while a spelling nobody documents was accepted.
+ALIAS = {
+    "gpage": "googlePage",
+    "har": "harFile",
+    "hex": "hexConvert",
+}
+
+
 def kebab(name: str) -> str:
+    name = ALIAS.get(name, name)
     return re.sub(r"(?<!^)(?=[A-Z])", "-", name).lower()
 
 
@@ -95,6 +106,8 @@ def main() -> int:
     # cmdline.py), so add it explicitly rather than losing a documented flag.
     if not any(n == "fingerprint" for _, n in rows):
         rows.append(("Fingerprint", "fingerprint"))
+    # --gpage (Google dork page number) is a cmdline.py-only switch too.
+
     # These live in sqlmap's cmdline.py rather than optiondict, so list them
     # explicitly: -b/--banner, --current-user, --current-db.
     for alias in ("banner", "currentUser", "currentDb"):
