@@ -271,7 +271,13 @@ jobs:
             curl -fsS "http://127.0.0.1:8099/product?id=1" >/dev/null && break
             sleep 0.2
           done
+          # Without the acknowledgement the engine must refuse *before* it
+          # sends anything; it exits 2 and says what is missing.
           set +e
-          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch --technique=B --os-cmd=id 2>&1 | tee /tmp/os.txt
+          /tmp/xqlmap -u "http://127.0.0.1:8099/product?id=1" --batch \
+            --technique=B --os-cmd=id > /tmp/os.txt 2>&1
+          code=$?
           set -e
-          grep -qi "refusing" /tmp/os.txt
+          echo "os-cmd without ack: exit=$code"
+          test "$code" -eq 2
+          grep -qi "acknowledgement" /tmp/os.txt
