@@ -91,14 +91,6 @@ jobs:
       # are the only proof that each technique still fires end to end.
       - name: integration tests
         run: go test -tags integration ./internal/scan/ -v -timeout 10m
-      - name: shy smoke (short interface, exit codes contract)
-        run: |
-          go build -o bin/shy ./cmd/shy
-          set +e
-          ./bin/shy --quick "http://127.0.0.1:8099/product?id=1" >/tmp/shy-found.txt; found=$?
-          set -e
-          test "$found" -eq 1 || { echo "expected exit 1, got $found"; cat /tmp/shy-found.txt; exit 1; }
-          echo "shy: short interface reports a finding with exit 1"
       - name: build
         run: |
           CGO_ENABLED=1 go build -trimpath \
@@ -106,6 +98,27 @@ jobs:
             -o bin/xqlmap ./cmd/xqlmap
       - name: selftest
         run: ./bin/xqlmap --selftest
+      # shy is a wrapper: it needs the engine next to it (bin/xqlmap) and a live
+      # target, so this runs after the build rather than as a unit test.
+      - name: shy smoke (short interface, exit codes contract)
+        run: |
+          go build -o bin/shy ./cmd/shy
+          go build -o /tmp/target ./internal/testserver
+          TEST_TARGET_ADDR=127.0.0.1:8099 /tmp/target &
+          trap 'kill %1 2>/dev/null' EXIT
+          for _ in $(seq 1 50); do
+            curl -fsS "http://127.0.0.1:8099/product?id=1" >/dev/null && break
+            sleep 0.2
+          done
+          set +e
+          ./bin/shy --quick "http://127.0.0.1:8099/product?id=1" >/tmp/shy-found.txt
+          found=$?
+          ./bin/shy --quick "http://127.0.0.1:8099/clean" >/tmp/shy-clean.txt
+          clean=$?
+          set -e
+          echo "exit codes: found=$found clean=$clean"
+          test "$found" -eq 1 || { cat /tmp/shy-found.txt; exit 1; }
+          test "$clean" -eq 0 || { cat /tmp/shy-clean.txt; exit 1; }
       - name: benchmarks
         run: go test -run XXX -bench . -benchmem ./bench/ | tee bench-go.txt
       - uses: actions/upload-artifact@v4
