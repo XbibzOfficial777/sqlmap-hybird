@@ -3,6 +3,14 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # A release run can be exercised without cutting a tag: it builds and verifies
+  # every artefact and uploads nothing.
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify only (no GitHub release)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -27,31 +35,32 @@ jobs:
             x86_64-pc-windows-gnu
       - name: Cross linkers
         run: |
-          sudo apt-get update
+          sudo apt-get update -qq
           sudo apt-get install -y gcc-aarch64-linux-gnu gcc-mingw-w64-x86-64 musl-tools
       - name: Stage kernels
         run: ./scripts/build-kernel.sh all
-      - name: Build binaries (kernel linked)
+        env:
+          # the list is explicit above; do not depend on the host triple
+          TRIPLES: >-
+            x86_64-unknown-linux-gnu
+            aarch64-unknown-linux-gnu
+            x86_64-unknown-linux-musl
+            aarch64-unknown-linux-musl
+            x86_64-apple-darwin
+            aarch64-apple-darwin
+            x86_64-pc-windows-gnu
+      - name: Build binaries (kernel linked + portable)
         run: ./scripts/build-all.sh
-      - name: Build portable binaries (no cgo, kernel-free)
-        run: |
-          set -e
-          for t in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64"; do
-            set -- $t
-            name="xqlmap_${GITHUB_REF_NAME#v}_$1_$2_nocgo"
-            mkdir -p "dist/$name"
-            bin=xqlmap; [ "$1" = windows ] && bin=xqlmap.exe
-            CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath \
-              -ldflags "-s -w -X github.com/xqlmap/xqlmap/internal/cli.Version=${GITHUB_REF_NAME#v} -X github.com/xqlmap/xqlmap/internal/cli.BuildInfo=${GITHUB_SHA::7}" \
-              -o "dist/$name/$bin" ./cmd/xqlmap
-            shy=shy; [ "$1" = windows ] && shy=shy.exe
-            CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w" \
-              -o "dist/$name/$shy" ./cmd/shy
-            ( cd dist && tar -czf "$name.tar.gz" -C "$name" "$bin" "$shy" && rm -rf "$name" )
-          done
+        env:
+          XQLMAP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0-dryrun' }}
+          XQLMAP_STRICT: "1"
       - name: Verify the release artefacts are what the installer expects
         run: ./scripts/verify-release.sh dist
+        env:
+          XQLMAP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0-dryrun' }}
       - uses: softprops/action-gh-release@v2
+        # dry-run dispatches (and any non-tag build) stop before publishing
+        if: startsWith(github.ref, 'refs/tags/') && github.event.inputs.dry_run != 'true'
         with:
           files: dist/*.tar.gz
           generate_release_notes: true
