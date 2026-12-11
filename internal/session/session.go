@@ -5,6 +5,7 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 
 	"github.com/xqlmap/xqlmap/internal/enum"
 	"os"
@@ -40,17 +41,102 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
+// Flush writes the store atomically: a crash (or a second process) must never
+// observe a half-written session file, because the next run would either lose
+// its progress or, worse, resume from a truncated record that still parses.
+//
+// The cross-process lock is a sidecar `.lock` file: two xqlmap runs sharing one
+// --session-file is a legitimate thing to do (a scheduler plus a manual run),
+// and merging by last-writer-wins loses whichever target finished second.
 func (s *Store) Flush() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(s.Path), 0o750); err != nil {
 		return err
 	}
+	unlock, err := lockFile(s.Path + ".lock")
+	if err != nil {
+		return fmt.Errorf("session lock: %w", err)
+	}
+	defer unlock()
+	// Re-read under the lock so a record written by another process in the
+	// meantime is merged instead of overwritten.
+	if b, rerr := os.ReadFile(s.Path); rerr == nil {
+		var disk map[string]any
+		if json.Unmarshal(b, &disk) == nil {
+			s.Data = mergeSession(disk, s.Data)
+		}
+	}
 	b, err := json.MarshalIndent(s.Data, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.Path, b, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(s.Path), ".session-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(name, s.Path)
+}
+
+// mergeSession unions the on-disk state into the in-memory state, preferring
+// per-target records from disk (the other process may have finished a target we
+// have not seen) and keeping our own keys otherwise.
+func mergeSession(disk, mem map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range disk {
+		out[k] = v
+	}
+	for k, v := range mem {
+		if k == "targets" {
+			continue
+		}
+		out[k] = v
+	}
+	dt, _ := disk["targets"].(map[string]any)
+	mt, _ := mem["targets"].(map[string]any)
+	merged := map[string]any{}
+	for k, v := range dt {
+		merged[k] = v
+	}
+	for k, v := range mt {
+		merged[k] = v // our own view of a target wins: it is newer
+	}
+	out["targets"] = merged
+	return out
+}
+
+// lockFile takes an exclusive advisory lock on path, creating it if needed.
+// Unix flock is used when available; on platforms without it the lock degrades
+// to a no-op rather than failing the write.
+func lockFile(path string) (func(), error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}, err
+	}
+	if err := lockFD(f); err != nil {
+		f.Close()
+		return func() {}, err
+	}
+	return func() {
+		unlockFD(f)
+		f.Close()
+	}, nil
 }
 
 func (s *Store) Wipe() error {
@@ -66,6 +152,9 @@ func (s *Store) Get(key string) (any, bool) {
 	v, ok := s.Data[key]
 	return v, ok
 }
+
+// SetMeta records run metadata (who wrote this file, when) under a fixed key.
+func (s *Store) SetMeta(key string, v any) { s.Set(key, v) }
 
 func (s *Store) Set(key string, v any) {
 	s.mu.Lock()

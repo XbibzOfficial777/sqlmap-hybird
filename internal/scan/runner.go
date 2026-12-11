@@ -233,6 +233,17 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	}
 	rep := &Report{Version: cli.Version, StartedAt: start, Stats: map[string]any{}}
 	defer r.HTTP.Close()
+	// Every exit path owes the caller real counters: an early return used to
+	// print `requests=<nil>`, which reads as "no requests were made" when in
+	// fact the run had already spent hundreds.
+	defer func() {
+		reqs, errs := r.HTTP.Stats()
+		rep.DurationMS = time.Since(start).Milliseconds()
+		rep.Stats["requests"] = reqs
+		rep.Stats["errors"] = errs
+		rep.Stats["findings"] = len(rep.Findings)
+		rep.Stats["rps"] = float64(reqs) / (float64(rep.DurationMS)/1000.0 + 0.001)
+	}()
 
 	targets := r.Opts.Targets()
 	if r.Opts.BulkErr != nil {
@@ -346,7 +357,6 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		if r.Opts.DumpParams {
 			out, _ := spider.Render(cands)
 			fmt.Fprintln(os.Stdout, out)
-			rep.DurationMS = time.Since(start).Milliseconds()
 			return rep, nil
 		}
 	}
@@ -708,13 +718,17 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		}
 	}
 
-	reqs, errs := r.HTTP.Stats()
-	rep.DurationMS = time.Since(start).Milliseconds()
-	rep.Stats["requests"] = reqs
-	rep.Stats["errors"] = errs
-	rep.Stats["findings"] = len(rep.Findings)
-	rep.Stats["rps"] = float64(reqs) / (float64(rep.DurationMS)/1000.0 + 0.001)
-	_ = sessionID
+	// The run's identity is kept so a session file can explain which run wrote
+	// it; dropping it silently (the old `_ = sessionID`) made concurrent runs
+	// on one file indistinguishable.
+	rep.Stats["session_id"] = sessionID
+	if r.Session != nil && sessionID != "" {
+		r.Session.SetMeta("last_run", map[string]any{
+			"id":      sessionID,
+			"started": start.UTC().Format(time.RFC3339),
+			"targets": len(rep.Targets),
+		})
+	}
 
 	if r.Opts.OutputDir != "" {
 		if err := r.writeArtifacts(rep); err != nil {
