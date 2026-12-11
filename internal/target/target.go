@@ -31,8 +31,29 @@ type Target struct {
 	Base   string // scheme://host
 }
 
-// Parse builds a Target and extracts its injection points.
+// Parse builds a Target and extracts its injection points. It splits with the
+// standard `&`/`;` delimiters; ParseWithDelims is the variant for applications
+// that use their own (sqlmap's --param-del / --cookie-del).
 func Parse(raw, method, postData, cookie, only, skip string) (*Target, error) {
+	return ParseWithDelims(raw, method, postData, cookie, only, skip, "", "")
+}
+
+// ParseWithDelims parses a target using explicit parameter and cookie
+// delimiters ("" means the defaults). The split has to happen here, at parse
+// time: re-splitting afterwards cannot find parameters that the standard parse
+// already merged into one name.
+func ParseWithDelims(raw, method, postData, cookie, only, skip, paramDel, cookieDel string) (*Target, error) {
+	if paramDel == "" {
+		paramDel = "&"
+	}
+	if cookieDel == "" {
+		cookieDel = ";"
+	}
+	for _, d := range []struct{ flag, val string }{{"--param-del", paramDel}, {"--cookie-del", cookieDel}} {
+		if len(d.val) != 1 || strings.ContainsAny(d.val, "=?#") {
+			return nil, fmt.Errorf("%s must be a single separator character, got %q", d.flag, d.val)
+		}
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL %q: %w", raw, err)
@@ -45,14 +66,14 @@ func Parse(raw, method, postData, cookie, only, skip string) (*Target, error) {
 	}
 	t := &Target{
 		Raw: raw, Scheme: u.Scheme, Host: u.Host, Path: u.EscapedPath(),
-		Query: u.Query(), Method: strings.ToUpper(method),
+		Query: splitPairs(u.RawQuery, paramDel), Method: strings.ToUpper(method),
 		Base: u.Scheme + "://" + u.Host,
 	}
 	if t.Path == "" {
 		t.Path = "/"
 	}
 	if postData != "" {
-		if pv, err := url.ParseQuery(postData); err == nil {
+		if pv := splitPairs(postData, paramDel); len(pv) > 0 {
 			t.Post = pv
 			if t.Method == "" || t.Method == "GET" {
 				t.Method = "POST"
@@ -75,7 +96,7 @@ func Parse(raw, method, postData, cookie, only, skip string) (*Target, error) {
 		t.Points = append(t.Points, Point{Name: k, Value: t.Post.Get(k), Location: "POST"})
 	}
 	if cookie != "" {
-		for _, part := range strings.Split(cookie, ";") {
+		for _, part := range strings.Split(cookie, cookieDel) {
 			k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
 			if !ok || !allowed(strings.TrimSpace(k), allow, deny) {
 				continue
@@ -87,6 +108,35 @@ func Parse(raw, method, postData, cookie, only, skip string) (*Target, error) {
 		return nil, fmt.Errorf("no injectable parameters found in %q", raw)
 	}
 	return t, nil
+}
+
+// splitPairs splits "a=1<b>c=2" with an explicit delimiter, URL-decoding both
+// sides the way url.ParseQuery does.
+func splitPairs(raw, delim string) url.Values {
+	vals := url.Values{}
+	if raw == "" {
+		return vals
+	}
+	for _, pair := range strings.Split(raw, delim) {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok {
+			continue
+		}
+		if dk, err := url.QueryUnescape(k); err == nil {
+			k = dk
+		}
+		if dv, err := url.QueryUnescape(v); err == nil {
+			v = dv
+		}
+		if k = strings.TrimSpace(k); k != "" {
+			vals.Add(k, v)
+		}
+	}
+	return vals
 }
 
 func set(s string) map[string]bool {

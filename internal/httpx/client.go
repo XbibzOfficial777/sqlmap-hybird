@@ -470,7 +470,17 @@ func (c *Client) maybeSafeProbe(ctx context.Context) error {
 		return nil
 	}
 	target := o.SafeURLs[int(tick/freq-1)%len(o.SafeURLs)]
-	resp, err := c.once(ctx, http.MethodGet, target, "", nil)
+	// --safe-post: some applications answer 405 to GET on every real endpoint,
+	// so a GET "healthy" probe would report the target as broken while it is
+	// not. sqlmap's flag switches the probe to POST for exactly that reason.
+	method, body := http.MethodGet, ""
+	if v := strings.ToLower(strings.TrimSpace(o.Raw["safe-post"])); v == "true" || v == "1" || v == "yes" {
+		method, body = http.MethodPost, ""
+		if u, err := url.Parse(target); err == nil && u.RawQuery != "" {
+			body = u.RawQuery
+		}
+	}
+	resp, err := c.once(ctx, method, target, body, nil)
 	if err != nil {
 		return fmt.Errorf("safe URL probe %s failed: %w", target, err)
 	}

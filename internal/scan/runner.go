@@ -307,8 +307,20 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		if len(seeds) == 0 {
 			return nil, errors.New("--spider needs at least one seed URL")
 		}
+		// --crawl-depth was parsed and ignored: the spider always ran at its own
+		// default depth. A depth the user asked for is a scope decision.
+		depth, err := r.Opts.CrawlDepth()
+		if err != nil {
+			return nil, err
+		}
 		disc := spider.New(r.Log, time.Duration(r.Opts.TimeoutMS)*time.Millisecond,
-			r.Opts.MaxTargets*40, r.Opts.MaxTargets*4, r.Opts.MinScore, r.Opts.SpiderDepth)
+			r.Opts.MaxTargets*40, r.Opts.MaxTargets*4, r.Opts.MinScore, depth)
+		// --crawl-exclude keeps the spider out of paths the user does not own or
+		// does not want touched (logout links, admin areas, mailto: handlers).
+		if ex := r.Opts.CrawlExclude(); len(ex) > 0 {
+			disc = disc.WithExclude(ex)
+			r.Log.Infof("discovery: excluding %d pattern(s) via --crawl-exclude", len(ex))
+		}
 		cands, stats, err := disc.Run(ctx, seeds)
 		if err != nil {
 			r.Log.Warnf("discovery: %v", err)
@@ -462,7 +474,10 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		} else if ok && len(rec.DoneURLs) > 0 {
 			r.Log.Infof("re-testing %s: the recorded state was produced with a different method/body/level/risk/technique set", raw)
 		}
-		t, err := target.Parse(raw, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, r.Opts.Param, r.Opts.Skip)
+		// --param-del / --cookie-del are applied at parse time: the delimiter
+		// decides where parameters are, so patching it in afterwards is too late.
+		t, err := target.ParseWithDelims(raw, r.Opts.Method, r.Opts.Data, r.Opts.Cookie,
+			r.Opts.Param, r.Opts.Skip, r.Opts.ParamDel(), r.Opts.CookieDel())
 		if err == nil {
 			err = t.WithParamExclude(r.Opts.ParamExclude)
 		}

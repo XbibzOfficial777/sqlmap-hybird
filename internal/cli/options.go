@@ -375,7 +375,10 @@ func parse(argv []string, noTargetOK bool) (*Options, error) {
 		case "threads":
 			sp[i].apply = func(o *Options, v string) error { return setInt(&o.Threads, v, 1, 512) }
 		case "delay":
-			sp[i].apply = func(o *Options, v string) error { return setInt(&o.DelayMS, v, 0, 600000) }
+			// sqlmap takes --delay in SECONDS, and accepts fractions. Parsing it
+			// as an integer number of milliseconds rejected `--delay=0.5` and
+			// silently meant something else for `--delay=3`.
+			sp[i].apply = func(o *Options, v string) error { return setSeconds(&o.DelayMS, v) }
 		case "timeout":
 			// sqlmap takes --timeout in SECONDS. Accepting 3 as 3 ms made a
 			// budget of "3" fail validation and, worse, silently meant something
@@ -825,6 +828,20 @@ func setTimeoutSeconds(o *Options, v string) error {
 		return fmt.Errorf("value %q out of range [0.1,600] seconds", v)
 	}
 	o.TimeoutMS = ms
+	return nil
+}
+
+// setSeconds parses a seconds value (fractions allowed, as sqlmap does) into a
+// millisecond field.
+func setSeconds(dst *int, v string) error {
+	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil {
+		return fmt.Errorf("expected a number of seconds, got %q", v)
+	}
+	if f < 0 || f > 600 {
+		return fmt.Errorf("value %q out of range [0,600] seconds", v)
+	}
+	*dst = int(f * 1000)
 	return nil
 }
 

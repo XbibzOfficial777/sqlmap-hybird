@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -36,6 +37,30 @@ type Discoverer struct {
 	MaxCand  int
 	MinScore int
 	Depth    int
+	// Exclude holds patterns (substring or glob) the crawler must not follow,
+	// from --crawl-exclude. Applied to both queued and discovered links.
+	Exclude []string
+}
+
+// WithExclude installs --crawl-exclude patterns.
+func (d *Discoverer) WithExclude(pats []string) *Discoverer {
+	d.Exclude = append(d.Exclude, pats...)
+	return d
+}
+
+// excluded reports whether a URL matches any --crawl-exclude pattern.
+func (d *Discoverer) excluded(raw string) bool {
+	low := strings.ToLower(raw)
+	for _, p := range d.Exclude {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p == "" {
+			continue
+		}
+		if ok, _ := path.Match(p, low); ok || strings.Contains(low, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func New(l *logx.Logger, timeout time.Duration, maxURLs, maxCand, minScore, depth int) *Discoverer {
@@ -147,7 +172,7 @@ func (d *Discoverer) crawl(ctx context.Context, seed string, depth int) []string
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, 8)
 		for _, u := range queue {
-			if u == "" || seen[u] {
+			if u == "" || seen[u] || d.excluded(u) {
 				continue
 			}
 			seen[u] = true
@@ -162,17 +187,17 @@ func (d *Discoverer) crawl(ctx context.Context, seed string, depth int) []string
 				}
 				var found []string
 				for _, m := range reHref.FindAllStringSubmatch(body, -1) {
-					if abs := resolve(base, m[1]); abs != "" {
+					if abs := resolve(base, m[1]); abs != "" && !d.excluded(abs) {
 						found = append(found, abs)
 					}
 				}
 				for _, m := range reJSURL.FindAllStringSubmatch(body, -1) {
-					if abs := resolve(base, m[1]); abs != "" {
+					if abs := resolve(base, m[1]); abs != "" && !d.excluded(abs) {
 						found = append(found, abs)
 					}
 				}
 				for _, m := range reFetch.FindAllStringSubmatch(body, -1) {
-					if abs := resolve(base, m[1]); abs != "" {
+					if abs := resolve(base, m[1]); abs != "" && !d.excluded(abs) {
 						found = append(found, abs)
 					}
 				}
