@@ -157,6 +157,7 @@ size. A release that fails that check never reaches users.
 | `kernel unlinked` in `--version` | built with `CGO_ENABLED=0` | install the full build, or `install.sh --from-source` |
 | `--selftest` exits non-zero | kernel missing or ABI mismatch | rebuild: `make kernel && make build` |
 | `every target was unreachable` (exit 3) | DNS, proxy, or firewall | `xqlmap --doctor`, then `curl -v` the same URL |
+| `could not be judged (inconclusive)` (exit 4) | the target's own baseline answers 5xx, so nothing measured against it means anything | fix the endpoint, or check it with `curl -i` before scanning |
 | `no injectable parameters` on a known-vulnerable page | WAF, or the payloads are filtered | `--tamper=struct:spaces,struct:case`, raise `--level/--risk` |
 | `cleanup step(s) failed` | DDL blocked, or permission removed mid-run | inspect on the host; remove the named UDF/function/plugin manually |
 | Interrupted but a UDF remains | `SIGKILL`, power loss | drop it by hand: `DROP FUNCTION sys_eval` / `sys_exec` |

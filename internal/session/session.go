@@ -154,6 +154,12 @@ func (s *Store) RecordTarget(url string, rec TargetRecord) error {
 type TargetRecord struct {
 	// DoneURLs lists the URLs whose detection finished, so a re-run skips them.
 	DoneURLs []string `json:"done_urls,omitempty"`
+	// Fingerprint describes how the target was tested (method, body, level,
+	// risk, techniques, tamper). A record is only reusable when the fingerprint
+	// matches: the same URL probed with a narrower technique set or a different
+	// POST body reached a different conclusion, so its "done" flag means
+	// nothing for this run.
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// Findings is that target's confirmed findings.
 	Findings []json.RawMessage `json:"findings,omitempty"`
 	// Enumeration is the extracted data, keyed per finding payload.

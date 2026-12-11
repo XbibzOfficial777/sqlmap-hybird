@@ -42,6 +42,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/product", product)
 	mux.HandleFunc("/clean", clean)
+	mux.HandleFunc("/broken", broken)
 	mux.HandleFunc("/", clean)
 	// Port 0 is rejected: the integration tests poll a fixed address, so the
 	// test needs a predictable port. TEST_TARGET_ADDR overrides it when 8099 is
@@ -206,6 +207,13 @@ func product(w http.ResponseWriter, r *http.Request) {
 // clean is a page with no injectable behaviour (false-positive control).
 func clean(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, page("Welcome", `<p>Nothing to see here.</p>`))
+}
+
+// broken always answers 500, including to its own unmodified request: the
+// baseline itself is a failure page, so any verdict about it is a guess.
+func broken(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(500)
+	fmt.Fprint(w, page("Internal server error", `<h2>500</h2>`))
 }
 
 // The os-engine's command execution goes through the classic MySQL UDF shape:

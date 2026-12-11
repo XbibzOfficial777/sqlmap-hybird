@@ -274,6 +274,7 @@ mutation no longer contend for one GIL, so `--threads 32` scales.
 | Signals | first Ctrl-C cancels and runs cleanup; two more force-quit |
 | Concurrency | suite runs under `-race`; kernel context is per-call |
 | Degraded build | `CGO_ENABLED=0` compiles, reports `kernel unlinked`, and a scan that could not run the kernel exits `3` instead of claiming "clean" |
+| Inconclusive target | a target that answers 5xx to its own unmodified request exits `4`, not `0`: an unjudgeable target is never reported as clean |
 | Version drift | version is injected at link time from the git tag |
 | Repository hygiene | CI fails on a tracked build product, a blob >20 MB, or a tracked credential |
 

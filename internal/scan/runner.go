@@ -5,6 +5,7 @@ package scan
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,9 +48,12 @@ type Report struct {
 	// Unreached lists targets that could not be contacted at all. A run where
 	// every target was unreachable is a runtime failure, not a clean bill of
 	// health — the distinction matters when this is wired into CI.
-	Unreached  []string           `json:"unreached,omitempty"`
-	Enumerated []enum.Enumeration `json:"enumerated,omitempty"`
-	Stats      map[string]any     `json:"stats"`
+	Unreached []string `json:"unreached,omitempty"`
+	// Inconclusive lists targets that were reached but could not be judged
+	// (their own baseline answered 5xx). "Clean" would be a false claim there.
+	Inconclusive []detect.Inconclusive `json:"inconclusive,omitempty"`
+	Enumerated   []enum.Enumeration    `json:"enumerated,omitempty"`
+	Stats        map[string]any        `json:"stats"`
 }
 
 // Runner holds the session.
@@ -172,6 +177,41 @@ func hostOf(raw string) string {
 	}
 	return u.Host
 }
+
+// scanFingerprint describes how a target was tested. A session record is only
+// reusable when this matches: the same URL probed with a different method, a
+// different POST body, a narrower technique set or a different level reached a
+// different conclusion, so its "done" flag would be meaningless.
+func (r *Runner) scanFingerprint(raw string) string {
+	tech := strings.ToUpper(r.Opts.Technique)
+	if tech == "" {
+		tech = "BEUSTQ"
+	}
+	parts := []string{
+		"v1",
+		raw,
+		strings.ToUpper(r.Opts.Method),
+		hashBody(r.Opts.Data),
+		"L" + itoa(r.Opts.Level),
+		"R" + itoa(r.Opts.Risk),
+		tech,
+		strings.Join(r.Opts.Tamper, ","),
+		r.Opts.DBMS,
+	}
+	return strings.Join(parts, "|")
+}
+
+// hashBody keeps a POST body out of the session file while still noticing that
+// it changed.
+func hashBody(b string) string {
+	if b == "" {
+		return "-"
+	}
+	sum := sha256.Sum256([]byte(b))
+	return hex.EncodeToString(sum[:6])
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
 
 // Run executes the pipeline and returns a report.
 func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
@@ -407,7 +447,8 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 			continue
 		}
 		seen[raw] = true
-		if rec, ok := resume[raw]; ok && len(rec.DoneURLs) > 0 {
+		fp := r.scanFingerprint(raw)
+		if rec, ok := resume[raw]; ok && len(rec.DoneURLs) > 0 && rec.Fingerprint == fp {
 			// The previous run reached a conclusion for this exact URL, including
 			// the conclusion "nothing injectable". Re-testing it is pure cost.
 			restored := detect.RestoreFindings(rec.Findings)
@@ -418,6 +459,8 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 				r.Log.Infof("resumed %s: already tested, no findings recorded", raw)
 			}
 			continue
+		} else if ok && len(rec.DoneURLs) > 0 {
+			r.Log.Infof("re-testing %s: the recorded state was produced with a different method/body/level/risk/technique set", raw)
 		}
 		t, err := target.Parse(raw, r.Opts.Method, r.Opts.Data, r.Opts.Cookie, r.Opts.Param, r.Opts.Skip)
 		if err == nil {
@@ -431,12 +474,18 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 			r.Log.Debugf("skip %s: %v", raw, err)
 			continue
 		}
+		before := len(eng.Findings())
 		eng.Scan(ctx, t)
+		// Only the findings this target produced belong in its record. Storing
+		// the engine's cumulative list here is how a finding for /onlyE leaked
+		// into /safe and got "confirmed" again on the next run.
+		mine := eng.Findings()[before:]
 		if r.Session != nil {
 			rec := session.TargetRecord{
-				DoneURLs: []string{raw},
-				Findings: detect.FindingsJSON(eng.Findings()),
-				Updated:  time.Now().UTC().Format(time.RFC3339),
+				DoneURLs:    []string{raw},
+				Fingerprint: fp,
+				Findings:    detect.FindingsJSON(mine),
+				Updated:     time.Now().UTC().Format(time.RFC3339),
 			}
 			if err := r.Session.RecordTarget(raw, rec); err != nil {
 				r.Log.Debugf("session record %s: %v", raw, err)
@@ -445,6 +494,7 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	}
 	rep.Findings = eng.Findings()
 	rep.Unreached = eng.Unreached()
+	rep.Inconclusive = eng.InconclusiveTargets()
 	// A missing kernel means no technique could be evaluated at all. Saying
 	// "nothing injectable" there is a false negative, so the run fails instead.
 	if perr := eng.ProbeError(); perr != nil && len(rep.Findings) == 0 {

@@ -304,6 +304,13 @@ func run(argv []string) int {
 	} else {
 		printSummary(log, rep, time.Since(start))
 	}
+	// A target that was reached but could not be judged is not a clean target.
+	// Exit 4 keeps it out of both "clean" (0) and "findings" (1) so a pipeline
+	// never reads an inconclusive run as a pass.
+	if len(rep.Findings) == 0 && len(rep.Inconclusive) > 0 {
+		log.Critf("%d target(s) could not be judged (inconclusive), not reporting them as clean", len(rep.Inconclusive))
+		return exitInconclusive
+	}
 	if len(rep.Findings) == 0 && len(rep.Unreached) > 0 && len(rep.Unreached) >= len(rep.Targets) {
 		// Nothing answered: this is not "the target is clean".
 		log.Critf("every target was unreachable (%d); treating this as a runtime failure", len(rep.Unreached))
@@ -339,11 +346,13 @@ func run(argv []string) int {
 //	1  ran fine, at least one injection confirmed
 //	2  bad usage (argument parsing)
 //	3  runtime failure (unreachable target, kernel missing, cancelled)
+//	4  reached but inconclusive (target answered 5xx to its own baseline)
 const (
-	exitOK      = 0
-	exitFound   = 1
-	exitUsage   = 2
-	exitRuntime = 3
+	exitOK           = 0
+	exitFound        = 1
+	exitUsage        = 2
+	exitRuntime      = 3
+	exitInconclusive = 4
 )
 
 // doServe runs the REST API (sqlmapapi.py equivalent).

@@ -78,7 +78,8 @@ type Engine struct {
 	findings []Finding
 	// targets that never answered; a run where all of them failed is an error,
 	// not a clean result
-	unreached []string
+	unreached    []string
+	inconclusive []Inconclusive
 	// the kernel is required for every technique; if it is missing (a build
 	// without cgo) the engine must say so rather than report a clean scan
 	probeErr error
@@ -131,9 +132,10 @@ func (e *Engine) add(f Finding) {
 }
 
 type sample struct {
-	len  int
-	hash uint64
-	body string
+	len    int
+	hash   uint64
+	status int
+	body   string
 }
 
 func (e *Engine) baseline(ctx context.Context, t *target.Target) ([]sample, bool) {
@@ -144,7 +146,7 @@ func (e *Engine) baseline(ctx context.Context, t *target.Target) ([]sample, bool
 			e.Log.Debugf("baseline error: %v", r.Err)
 			return nil, false
 		}
-		samples = append(samples, sample{len: r.Len, hash: r.Hash, body: string(r.Body)})
+		samples = append(samples, sample{len: r.Len, hash: r.Hash, status: r.Status, body: string(r.Body)})
 	}
 	// Page must be stable; jaccard 0.95+ between two samples.
 	v, err := kernel.Diff(samples[0].body, samples[2].body)
@@ -299,6 +301,17 @@ func (e *Engine) Scan(ctx context.Context, t *target.Target) {
 		e.mu.Unlock()
 		return
 	}
+	// A target that answers 5xx to its own untouched page is broken, not clean:
+	// every probe below would be compared against a failure page, so a "no
+	// findings" verdict here would be a guess dressed up as a result.
+	if base[0].status >= 500 {
+		e.Log.Warnf("%s answers HTTP %d to its own unmodified request; not testing it (inconclusive)", t.URL(), base[0].status)
+		e.mu.Lock()
+		e.inconclusive = append(e.inconclusive, Inconclusive{URL: t.URL(),
+			Reason: fmt.Sprintf("baseline request returned HTTP %d", base[0].status)})
+		e.mu.Unlock()
+		return
+	}
 	tol := 24
 	if len(base) > 1 {
 		d := base[0].len - base[2].len
@@ -364,6 +377,21 @@ func (e *Engine) ProbeError() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.probeErr
+}
+
+// Inconclusive is a target the scan could not judge either way. It is reported
+// separately from findings and from "clean", because collapsing it into either
+// one is a lie about what the run knows.
+type Inconclusive struct {
+	URL    string `json:"url"`
+	Reason string `json:"reason"`
+}
+
+// InconclusiveTargets returns the targets that could not be judged.
+func (e *Engine) InconclusiveTargets() []Inconclusive {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]Inconclusive(nil), e.inconclusive...)
 }
 
 // Unreached returns the targets that could not be contacted.
