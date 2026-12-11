@@ -52,6 +52,13 @@ jobs:
         env:
           XQLMAP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0-dryrun' }}
           XQLMAP_STRICT: "1"
+      - name: Write checksums
+        # install.sh verifies the archive against this file before executing
+        # anything from it. Publishing without it made that check a no-op.
+        run: |
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
       - name: Verify the release artefacts are what the installer expects
         run: ./scripts/verify-release.sh dist
         env:
@@ -60,5 +67,7 @@ jobs:
         # dry-run dispatches (and any non-tag build) stop before publishing
         if: startsWith(github.ref, 'refs/tags/') && github.event.inputs.dry_run != 'true'
         with:
-          files: dist/*.tar.gz
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
           generate_release_notes: true

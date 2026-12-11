@@ -33,7 +33,11 @@ jobs:
       - name: shellcheck (if available)
         run: |
           if command -v shellcheck >/dev/null; then
-            shellcheck -S warning install.sh scripts/*.sh || true
+            # Not `|| true`: a shellcheck warning in the installer is a real
+            # bug in a script people run as root-adjacent curl|bash. If the
+            # runner lacks shellcheck the step still passes, but a warning that
+            # is found must fail the build.
+            shellcheck -S warning install.sh scripts/*.sh
           else
             echo "shellcheck not installed, skipping"
           fi

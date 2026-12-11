@@ -213,6 +213,12 @@ func hashBody(b string) string {
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
+// formRequest is the method and body a discovered form needs.
+type formRequest struct {
+	Method string
+	Body   string
+}
+
 // Run executes the pipeline and returns a report.
 func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 	start := time.Now()
@@ -368,6 +374,10 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		})
 	}
 
+	// formBodies carries the POST body each discovered form needs. Without it a
+	// form target degrades to a bare URL, which has no parameters to test.
+	var formBodies map[string]formRequest
+
 	// --forms: a page with no query string hides its injection points in a form,
 	// so the forms are discovered and become targets of their own.
 	if truthyOpt(r.Opts.Raw["forms"]) {
@@ -391,8 +401,18 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 					targets = append(targets, f.Action+sep+encoded)
 					continue
 				}
+				// A POST form is a target in its own right: its parameters live
+				// in the body, so the URL alone tests nothing. Record the body
+				// and method alongside the URL instead of printing "pass
+				// --data=..." and moving on, which tested nothing at all.
+				if formBodies == nil {
+					formBodies = map[string]formRequest{}
+				}
+				if prev, ok := formBodies[f.Action]; !ok || len(encoded) > len(prev.Body) {
+					formBodies[f.Action] = formRequest{Method: f.Method, Body: encoded}
+				}
 				targets = append(targets, f.Action)
-				r.Log.Infof("form %s %s (%d params) -- pass --data=%q to test it",
+				r.Log.Infof("form %s %s (%d params) queued as a target (body=%q)",
 					f.Method, f.Action, len(f.Params), encoded)
 			}
 		}
@@ -474,9 +494,15 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		} else if ok && len(rec.DoneURLs) > 0 {
 			r.Log.Infof("re-testing %s: the recorded state was produced with a different method/body/level/risk/technique set", raw)
 		}
+		// A discovered form brings its own method and body; everything else uses
+		// the command line's.
+		method, data := r.Opts.Method, r.Opts.Data
+		if fr, ok := formBodies[raw]; ok {
+			method, data = fr.Method, fr.Body
+		}
 		// --param-del / --cookie-del are applied at parse time: the delimiter
 		// decides where parameters are, so patching it in afterwards is too late.
-		t, err := target.ParseWithDelims(raw, r.Opts.Method, r.Opts.Data, r.Opts.Cookie,
+		t, err := target.ParseWithDelims(raw, method, data, r.Opts.Cookie,
 			r.Opts.Param, r.Opts.Skip, r.Opts.ParamDel(), r.Opts.CookieDel())
 		if err == nil {
 			err = t.WithParamExclude(r.Opts.ParamExclude)

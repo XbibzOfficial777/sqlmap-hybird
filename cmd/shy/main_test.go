@@ -54,3 +54,15 @@ func TestBuildArgsForwardsOSFlagsVerbatim(t *testing.T) {
 		t.Fatal("shy must never add the acknowledgement on the user's behalf")
 	}
 }
+
+// F-12: an explicit --risk/--level must beat the preset. A user who copied
+// `--risk=1` from an audit brief must not silently get risk 2.
+func TestExplicitFlagsBeatThePreset(t *testing.T) {
+	got := strings.Join(buildArgs([]string{"-u", "https://t/?id=1", "--risk=1", "--level=1"}), " ")
+	if strings.Contains(got, "--risk 2") || strings.Contains(got, "--level 2") {
+		t.Fatalf("preset overrode the explicit flags: %s", got)
+	}
+	if !strings.Contains(got, "--risk=1") || !strings.Contains(got, "--level=1") {
+		t.Fatalf("explicit flags were dropped: %s", got)
+	}
+}

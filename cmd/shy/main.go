@@ -71,11 +71,30 @@ func main() {
 		run(withEngine(nil, "selftest", "--selftest"))
 		return
 	case "update":
-		// re-run the installer rather than inventing a self-update path: one
+		// Re-run the installer rather than inventing a self-update path: one
 		// code path installs and upgrades, so they cannot drift.
-		fmt.Println("updating sqlmap-hybird via install.sh…")
-		run([]string{"sh", "-c",
-			`curl -fsSL https://raw.githubusercontent.com/XbibzOfficial777/sqlmap-hybird/main/install.sh | bash`})
+		//
+		// The prefix has to survive the round trip. A user who installed with
+		// --prefix (or $PREFIX) and then ran `shy update` used to get a second
+		// copy in ~/.local, with the old binary still first on PATH.
+		prefix := os.Getenv("PREFIX")
+		for i := 1; i < len(args); i++ {
+			if strings.HasPrefix(args[i], "--prefix=") {
+				prefix = strings.TrimPrefix(args[i], "--prefix=")
+			} else if args[i] == "--prefix" && i+1 < len(args) {
+				prefix = args[i+1]
+			}
+		}
+		script := "https://raw.githubusercontent.com/XbibzOfficial777/sqlmap-hybird/main/install.sh"
+		var cmd string
+		if prefix != "" {
+			fmt.Printf("updating sqlmap-hybird via install.sh (prefix %s)…\n", prefix)
+			cmd = fmt.Sprintf(`curl -fsSL %s | bash -s -- --prefix %q`, script, prefix)
+		} else {
+			fmt.Println("updating sqlmap-hybird via install.sh…")
+			cmd = "curl -fsSL " + script + " | bash"
+		}
+		run([]string{"sh", "-c", cmd})
 		return
 	}
 
@@ -116,6 +135,23 @@ func buildArgs(args []string) []string {
 		rest = append([]string{"-u", rest[0]}, rest[1:]...)
 	}
 
+	// A preset is a default, not a policy: anything the user passed wins.
+	explicit := map[string]bool{}
+	for _, a := range rest {
+		if strings.HasPrefix(a, "--level") {
+			explicit["--level"] = true
+		}
+		if strings.HasPrefix(a, "--risk") {
+			explicit["--risk"] = true
+		}
+		if strings.HasPrefix(a, "--technique") || a == "-t" {
+			explicit["--technique"] = true
+		}
+		if strings.HasPrefix(a, "--batch") {
+			explicit["--batch"] = true
+		}
+	}
+
 	var presets []string
 	switch {
 	case quick:
@@ -127,7 +163,14 @@ func buildArgs(args []string) []string {
 	default:
 		presets = []string{"--auto", "--batch", "--level", "2", "--risk", "2", "--escalate", "2"}
 	}
-	return append(append(append([]string{}, presets...), pass...), rest...)
+	kept := make([]string, 0, len(presets))
+	for _, p := range presets {
+		if explicit[p] {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return append(append(append([]string{}, kept...), pass...), rest...)
 }
 
 // withEngine locates xqlmap and builds the final argv.
