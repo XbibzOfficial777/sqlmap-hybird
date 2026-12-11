@@ -11,7 +11,7 @@ say() { printf '%s\n' "$*"; }
 bad() { printf 'FAIL: %s\n' "$*"; fail=1; }
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$root"
+cd "$root" || exit 1
 
 # 1) Every document that promises three languages ships all three.
 docs=(CONTRIBUTING CODE_OF_CONDUCT SECURITY)

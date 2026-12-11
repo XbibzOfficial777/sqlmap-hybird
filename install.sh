@@ -22,7 +22,7 @@ FROM_SOURCE=0
 UNINSTALL=0
 ASSUME_YES=0
 
-C_RED=$'\033[91m'; C_GRN=$'\033[92m'; C_YEL=$'\033[93m'; C_CYN=$'\033[96m'; C_DIM=$'\033[90m'; C_RST=$'\033[0m'
+C_RED=$'\033[91m'; C_GRN=$'\033[92m'; C_YEL=$'\033[93m'; C_CYN=$'\033[96m'; C_RST=$'\033[0m'
 say()  { printf '%s==>%s %s\n' "$C_CYN" "$C_RST" "$*"; }
 ok()   { printf '%s  ok%s %s\n' "$C_GRN" "$C_RST" "$*"; }
 warn() { printf '%swarn%s %s\n' "$C_YEL" "$C_RST" "$*"; }
@@ -90,6 +90,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
 fi
 
 say "xqlmap installer ${VERSION} — target ${GOOS}/${GOARCH}$([[ $IS_TERMUX -eq 1 ]] && echo ' (Termux)')"
+[[ $ASSUME_YES -eq 1 ]] && say "non-interactive (-y)"
 
 # ---------------------------------------------------------------- deps
 need() { command -v "$1" >/dev/null 2>&1; }
