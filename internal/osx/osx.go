@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/xqlmap/xqlmap/internal/cli"
 	"github.com/xqlmap/xqlmap/internal/detect"
@@ -63,7 +64,8 @@ func New(l *logx.Logger, o *cli.Options, t *target.Target, f detect.Finding, out
 		dbms = o.DBMS
 	}
 	if dbms == "" {
-		dbms = "mysql"
+		// Guessing MySQL here sends MySQL DDL at an unknown server.
+		return nil, errors.New("command execution needs a known DBMS (fingerprinting found none; use --dbms)")
 	}
 	return &Engine{Log: l, Opts: o, Target: t, DBMS: dbms, Out: out}, nil
 }
@@ -88,6 +90,12 @@ func (e *Engine) Plan() (*kernel.OsPlan, string, error) {
 // Apply runs the plan's steps, collecting the ones that succeeded so they can be
 // undone. A failing non-probe step aborts the rest and triggers cleanup.
 func (e *Engine) Apply(ctx context.Context, plan *kernel.OsPlan) (applied []kernel.OsStep, err error) {
+	if plan == nil {
+		return nil, errors.New("no execution plan (kernel unavailable or plan not built)")
+	}
+	if e.Run == nil {
+		return nil, errors.New("no statement runner configured")
+	}
 	if plan.Unsupported != nil {
 		return nil, errors.New(*plan.Unsupported)
 	}
@@ -97,6 +105,12 @@ func (e *Engine) Apply(ctx context.Context, plan *kernel.OsPlan) (applied []kern
 			if st.Probe {
 				e.Log.Debugf("probe failed (not fatal): %s: %v", st.Intent, runErr)
 				continue
+			}
+			// A client-side error (timeout, reset) does not prove the step
+			// did not run server-side. Queue its undo anyway; undo
+			// statements are idempotent by construction.
+			if st.Undo != nil && strings.TrimSpace(*st.Undo) != "" {
+				applied = append(applied, st)
 			}
 			return applied, fmt.Errorf("step %q failed: %w", st.Intent, runErr)
 		}
@@ -113,6 +127,16 @@ func (e *Engine) Apply(ctx context.Context, plan *kernel.OsPlan) (applied []kern
 // Cleanup undoes whatever was applied, newest first. It is deliberately tolerant:
 // a failure to undo one step must not stop the rest.
 func (e *Engine) Cleanup(ctx context.Context, applied []kernel.OsStep) []error {
+	if e.Run == nil {
+		if len(applied) > 0 {
+			return []error{errors.New("no statement runner configured for cleanup")}
+		}
+		return nil
+	}
+	// Cleanup must survive the cancellation that triggered it (Ctrl+C, API
+	// stop): undoing artefacts is exactly the work that cannot be skipped.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
 	var errs []error
 	for i := len(applied) - 1; i >= 0; i-- {
 		st := applied[i]
@@ -136,14 +160,16 @@ func NeedsWrites(p *kernel.OsPlan) bool {
 		return false
 	}
 	for _, st := range p.Steps {
-		if st.Probe || st.Undo == nil {
+		if st.Probe {
 			continue
 		}
-		up := strings.ToUpper(st.SQL)
-		if strings.HasPrefix(up, "CREATE") || strings.HasPrefix(up, "DROP") ||
-			strings.Contains(up, " INTO DUMPFILE") || strings.Contains(up, " INTO OUTFILE") ||
-			strings.Contains(up, "SP_CONFIGURE") {
-			return true
+		up := strings.Join(strings.Fields(strings.ToUpper(st.SQL)), " ")
+		for _, kw := range []string{"CREATE ", "DROP ", "INSERT ", "UPDATE ", "DELETE ",
+			"ALTER ", "GRANT ", "REVOKE ", "TRUNCATE ", " INTO DUMPFILE", " INTO OUTFILE",
+			"SP_CONFIGURE", "XP_CMDSHELL", "LOAD_FILE", "INTO @", "SET GLOBAL", "SET @@GLOBAL"} {
+			if strings.HasPrefix(up, kw) || strings.Contains(up, " "+kw) || strings.Contains(up, kw) {
+				return true
+			}
 		}
 	}
 	return false
@@ -153,8 +179,11 @@ func NeedsWrites(p *kernel.OsPlan) bool {
 // says whether it can run DDL. A boolean-blind-only injection is enough to
 // *execute* (the command is evaluated inside an expression), but not to register
 // a UDF, so the plan is narrowed instead of silently failing every write step.
-func SelectTransport(o *cli.Options) (string, bool) {
-	if strings.Contains(o.Technique, "S") && (o.Risk >= 2 || o.Escalate > 0) {
+// SelectTransportFor bases the transport on the technique detection actually
+// proved, not on the --technique flag (whose default BEUSTQ contains S and
+// used to claim stacked/DDL capability on a boolean-only finding).
+func SelectTransportFor(findingTechnique string) (string, bool) {
+	if strings.Contains(strings.ToLower(findingTechnique), "stacked") {
 		return "stacked", true
 	}
 	return "blind", false
@@ -162,6 +191,9 @@ func SelectTransport(o *cli.Options) (string, bool) {
 
 // Command runs one command through the plan's exec template.
 func (e *Engine) Command(ctx context.Context, plan *kernel.OsPlan, cmd string) (string, error) {
+	if plan == nil || e.Run == nil {
+		return "", errors.New("no execution plan or runner configured")
+	}
 	if plan.ExecTemplate == nil {
 		return "", errors.New("this plan has no execution template")
 	}

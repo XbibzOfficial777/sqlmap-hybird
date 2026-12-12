@@ -62,7 +62,8 @@ func decodeHex(s string) string {
 // isCodeList reports a space-separated list of at least two byte codes.
 func isCodeList(s string) bool {
 	fields := strings.Fields(s)
-	if len(fields) < 2 {
+	// Two numbers ("72 101") are at least as likely to be data as codes.
+	if len(fields) < 3 {
 		return false
 	}
 	for _, f := range fields {
@@ -79,7 +80,7 @@ func isCodeList(s string) bool {
 // isHexDump reports a hex byte dump that decodes to printable text. The length
 // floor keeps ordinary numeric values out of the conversion.
 func isHexDump(s string) bool {
-	if len(s) < 6 || len(s)%2 != 0 {
+	if len(s) < 8 || len(s)%2 != 0 {
 		return false
 	}
 	for i := 0; i < len(s); i++ {

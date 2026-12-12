@@ -19,19 +19,39 @@ import (
 // The fake target answers the shell's oracle payload and — importantly — renders
 // true and false into pages of *identical length*, which is the case that broke
 // a length-based comparison.
-var reOracle = regexp.MustCompile(`ASCII\(SUBSTRING\(\(SELECT '(.*?)'\),(\d+),1\)\) <= (\d+)`)
+var reOracle = regexp.MustCompile(`ASCII\(SUBSTRING\(\(\(SELECT '(.*?)'\)\),(\d+),1\)\) (<=|>|=) (\d+)`)
 
 func oracleHandler(t *testing.T) http.Handler {
 	t.Helper()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("id")
+		if strings.Contains(id, "AND (1=1)") {
+			fmt.Fprintf(w, "<html><body><p>yes</p></body></html>")
+			return
+		}
+		if strings.Contains(id, "AND (1=2)") {
+			fmt.Fprintf(w, "<html><body><p>nop</p></body></html>")
+			return
+		}
 		m := reOracle.FindStringSubmatch(id)
 		if m == nil {
 			fmt.Fprint(w, "<html><body><ul><li>Widget</li></ul></body></html>")
 			return
 		}
-		lit, pos, code := m[1], atoi(m[2]), atoi(m[3])
-		okChar := pos >= 1 && pos <= len(lit) && int(lit[pos-1]) <= code
+		lit, pos, op, code := m[1], atoi(m[2]), m[3], atoi(m[4])
+		charCode := 0
+		if pos >= 1 && pos <= len(lit) {
+			charCode = int(lit[pos-1])
+		}
+		var okChar bool
+		switch op {
+		case "<=":
+			okChar = charCode <= code
+		case ">":
+			okChar = charCode > code
+		case "=":
+			okChar = charCode == code
+		}
 		// both answers are 17 bytes long: length carries no information
 		if okChar {
 			fmt.Fprintf(w, "<html><body><p>yes</p></body></html>")

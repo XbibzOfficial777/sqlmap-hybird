@@ -114,7 +114,7 @@ pub const SIGS: &[Sig] = &[
         headers: &[("server", "barracuda"), ("barra_counter_session", "")],
         body: &["barracuda"],
         status: &[403],
-        bypass: &["percentu", "charencode"],
+        bypass: &["percentage", "charencode"],
     },
     Sig {
         name: "Citrix NetScaler",
@@ -248,7 +248,7 @@ pub const SIGS: &[Sig] = &[
         name: "Google Cloud Armor",
         vendor: "Google",
         headers: &[("server", "gws"), ("via", "google")],
-        body: &["google cloud armor", "forbidden"],
+        body: &["google cloud armor"],
         status: &[403],
         bypass: &["space2comment", "randomcase"],
     },
@@ -297,8 +297,12 @@ pub fn layer_scan(r: &Resp, layer: &str, min_conf: u8) -> Vec<WafMatch> {
             for (k, v) in s.headers {
                 if let Some(hv) = hdr(&r.headers, k) {
                     if v.is_empty() || hv.contains(v) {
-                        score += 55;
-                        ev.push(format!("{}: {}", k, hv));
+                        score += 35;
+                        if matches!(*k, "set-cookie" | "authorization" | "cookie") {
+                            ev.push(format!("{}: <redacted>", k));
+                        } else {
+                            ev.push(format!("{}: {}", k, hv));
+                        }
                     }
                 }
             }
@@ -323,9 +327,7 @@ pub fn layer_scan(r: &Resp, layer: &str, min_conf: u8) -> Vec<WafMatch> {
             continue;
         }
         let conf = score.min(98);
-        if conf < min_conf {
-            continue;
-        }
+        let _ = min_conf; // filtering happens after header+body merge
         out.push(WafMatch {
             name: s.name.to_string(),
             vendor: s.vendor.to_string(),
@@ -369,6 +371,22 @@ pub unsafe extern "C" fn xk_waf_fingerprint(input: *const c_char) -> *mut c_char
         h.extend(b);
         all.extend(h);
     }
+    // Merge header+body evidence for the same vendor instead of listing
+    // it twice with split confidence.
+    let mut merged: Vec<WafMatch> = Vec::new();
+    for m in all {
+        if let Some(existing) = merged.iter_mut().find(|e| e.name == m.name) {
+            existing.confidence = (existing.confidence as u16 + m.confidence as u16).min(98) as u8;
+            if !m.evidence.is_empty() {
+                existing.evidence = format!("{}; {}", existing.evidence, m.evidence);
+            }
+            existing.layer = "header+body".to_string();
+        } else {
+            merged.push(m);
+        }
+    }
+    let mut all = merged;
+    all.retain(|m| m.confidence >= min);
     all.sort_by_key(|r| std::cmp::Reverse(r.confidence));
     let top = all.first().cloned();
     to_ret(

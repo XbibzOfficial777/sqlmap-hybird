@@ -160,6 +160,35 @@ type Options struct {
 	All map[string]bool
 }
 
+// Clone deep-copies the options (maps and slices included) so a runner may
+// mutate its copy without racing whoever holds the original — the API hands
+// one Options to the scan goroutine while still serving it over HTTP.
+func (o *Options) Clone() *Options {
+	if o == nil {
+		return Defaults()
+	}
+	c := *o
+	c.URLs = append([]string(nil), o.URLs...)
+	c.Tamper = append([]string(nil), o.Tamper...)
+	c.SafeURLs = append([]string(nil), o.SafeURLs...)
+	c.IgnoreCodes = append([]int(nil), o.IgnoreCodes...)
+	c.RetryOn = append([]int(nil), o.RetryOn...)
+	c.Argv = append([]string(nil), o.Argv...)
+	c.Headers = map[string]string{}
+	for k, v := range o.Headers {
+		c.Headers[k] = v
+	}
+	c.Raw = map[string]string{}
+	for k, v := range o.Raw {
+		c.Raw[k] = v
+	}
+	c.All = map[string]bool{}
+	for k, v := range o.All {
+		c.All[k] = v
+	}
+	return &c
+}
+
 func Defaults() *Options {
 	return &Options{
 		Headers:     map[string]string{},
@@ -1202,6 +1231,7 @@ API
   --api-tasks=N            concurrent task slots (default 4)
 
 MISC
+  --batch                  never ask for input (use defaults)
   --selftest               verify the Rust kernel link
   --doctor                 environment + kernel diagnostics
   --no-fail-on-findings    exit 0 even when an injection is confirmed

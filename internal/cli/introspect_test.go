@@ -67,3 +67,18 @@ func TestDependencyReportLeadsWithTheKernel(t *testing.T) {
 		t.Errorf("a missing kernel must say so:\n%s", out)
 	}
 }
+
+// No short letter may be claimed by two flags in the registry: -d was listed
+// for both --direct and --data, so --list-flags lied about the parser.
+func TestNoDuplicateShortFlags(t *testing.T) {
+	seen := map[string]string{}
+	for _, f := range flagTable {
+		if f.short == "" {
+			continue
+		}
+		if prev, dup := seen[f.short]; dup {
+			t.Errorf("short -%s claimed by both --%s and --%s", f.short, prev, f.name)
+		}
+		seen[f.short] = f.name
+	}
+}

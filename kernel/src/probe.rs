@@ -36,7 +36,7 @@ pub fn boundaries() -> Vec<Boundary> {
         b("single-quote", "'", "", "-- -"),
         b("double-quote", "\"", "", "-- -"),
         b("numeric", "", "", ""),
-        b("sq-bracket", "')", "", "-- -"),
+        b("sq-bracket", "'))", "", "-- -"),
         b("sq-paren", "'", ")", "-- -"),
         b("quote-and", "'", " AND '1'='1", ""),
         b("dq-and", "\"", " AND \"1\"=\"1", ""),
@@ -86,14 +86,36 @@ pub unsafe extern "C" fn xk_probe_matrix(input: *const c_char) -> *mut c_char {
         Ok(v) => v,
         Err(e) => return to_ret(json!({"error": format!("bad json: {}", e)}).to_string()),
     };
+    // Likeliest boundary first for the value type: numeric values are
+    // usually unquoted, text values usually quoted. Probing in the wrong
+    // order only earns 500s and WAF noise.
+    let numeric = i.param_value.trim().parse::<f64>().is_ok();
+    let mut bs = boundaries();
+    bs.sort_by_key(|b| {
+        let rank = match b.tag.as_str() {
+            "numeric" => 0,
+            "single-quote" => 1,
+            "double-quote" => 2,
+            "sq-paren" => 3,
+            "sq-bracket" => 4,
+            "quote-and" => 5,
+            _ => 6,
+        };
+        if numeric {
+            rank
+        } else if b.tag == "numeric" {
+            7
+        } else {
+            rank
+        }
+    });
     let mut out = Vec::new();
-    for b in boundaries() {
-        // Replace the original value token with the boundary expression.
+    for b in bs {
         out.push(json!({
             "tag": b.tag,
             "param": i.param,
-            "value_true": b.true_tpl.replace("{}", ""),
-            "value_false": b.false_tpl,
+            "value_true": format!("{}{}", i.param_value, b.true_tpl),
+            "value_false": format!("{}{}", i.param_value, b.false_tpl),
             "prefix": b.prefix, "suffix": b.suffix, "comment": b.comment,
             "original": i.param_value,
         }));
@@ -135,8 +157,10 @@ pub unsafe extern "C" fn xk_probe_verdict(input: *const c_char) -> *mut c_char {
         };
         let e = groups.entry(base.to_string()).or_insert((None, None));
         if kind == "false" {
-            e.1 = Some(r);
-        } else {
+            if e.1.is_none() {
+                e.1 = Some(r);
+            }
+        } else if e.0.is_none() {
             e.0 = Some(r);
         }
     }
@@ -153,8 +177,11 @@ pub unsafe extern "C" fn xk_probe_verdict(input: *const c_char) -> *mut c_char {
         let len_diff = (t.len as i64 - f.len as i64).unsigned_abs() as usize;
         let hash_diff = t.body_hash != f.body_hash;
         let status_diff = t.status != f.status;
-        let injectable = (len_diff > tol && hash_diff) || status_diff;
-        let confidence = if status_diff {
+        // A status difference alone (200 vs 403/500) is what WAFs and error
+        // pages produce for any malformed input; it only counts when the
+        // body also separates beyond tolerance.
+        let injectable = len_diff > tol && hash_diff;
+        let confidence = if injectable && status_diff {
             95
         } else if len_diff > tol * 4 {
             85
@@ -212,7 +239,7 @@ pub unsafe extern "C" fn xk_diff(input: *const c_char) -> *mut c_char {
             "identical": i.a == i.b,
             "len_a": i.a.len(), "len_b": i.b.len(),
             "tokens_a": ta.len(), "tokens_b": tb.len(),
-            "similar": jaccard > 0.85,
+            "similar": i.a == i.b || jaccard > 0.85,
         })
         .to_string(),
     )

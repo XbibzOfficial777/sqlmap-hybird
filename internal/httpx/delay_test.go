@@ -11,14 +11,15 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestDoReportsADelayedRequestInsteadOfRetrying(t *testing.T) {
-	var hits int
+	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
+		hits.Add(1)
 		time.Sleep(1200 * time.Millisecond) // longer than the client timeout
 		_, _ = w.Write([]byte("late"))
 	}))
@@ -44,16 +45,16 @@ func TestDoReportsADelayedRequestInsteadOfRetrying(t *testing.T) {
 	if elapsed > 3*time.Second {
 		t.Errorf("client kept retrying a delayed request (%v)", elapsed)
 	}
-	if hits != 1 {
-		t.Errorf("delayed request was retried: %d attempts", hits)
+	if hits.Load() != 1 {
+		t.Errorf("delayed request was retried: %d attempts", hits.Load())
 	}
 }
 
 func TestDoStillRetriesAPlainTransportError(t *testing.T) {
-	var hits int
+	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
-		if hits == 1 {
+		hits.Add(1)
+		if hits.Load() == 1 {
 			// Reset the connection without a response: retryable, not delayed.
 			hj, ok := w.(http.Hijacker)
 			if !ok {
@@ -81,7 +82,7 @@ func TestDoStillRetriesAPlainTransportError(t *testing.T) {
 	if r.Err != nil {
 		t.Fatalf("retry should have succeeded: %v", r.Err)
 	}
-	if hits < 2 {
-		t.Errorf("expected a retry, got %d attempts", hits)
+	if hits.Load() < 2 {
+		t.Errorf("expected a retry, got %d attempts", hits.Load())
 	}
 }

@@ -19,25 +19,25 @@ func (r *Runner) CommonProbe(ctx context.Context) error {
 	if r.asked("common-tables") {
 		found := r.probeTables(ctx)
 		if len(found) == 0 {
-			r.Out("[INFO] --common-tables: none of the usual names answered\\n")
+			r.Out("[INFO] --common-tables: none of the usual names answered\n")
 		} else {
-			r.Out("[INFO] --common-tables: %s\\n", strings.Join(found, ", "))
+			r.Out("[INFO] --common-tables: %s\n", strings.Join(found, ", "))
 		}
 	}
 	if r.asked("common-columns") {
 		found := r.probeColumns(ctx)
 		if len(found) == 0 {
-			r.Out("[INFO] --common-columns: none of the usual names answered\\n")
+			r.Out("[INFO] --common-columns: none of the usual names answered\n")
 		} else {
-			r.Out("[INFO] --common-columns: %s\\n", strings.Join(found, ", "))
+			r.Out("[INFO] --common-columns: %s\n", strings.Join(found, ", "))
 		}
 	}
 	if r.asked("common-files") {
 		found := r.probeFiles(ctx)
 		if len(found) == 0 {
-			r.Out("[INFO] --common-files: none of the usual paths were readable\\n")
+			r.Out("[INFO] --common-files: none of the usual paths were readable\n")
 		} else {
-			r.Out("[INFO] --common-files: %s\\n", strings.Join(found, ", "))
+			r.Out("[INFO] --common-files: %s\n", strings.Join(found, ", "))
 		}
 	}
 	return nil
@@ -51,6 +51,9 @@ type QueryFunc func(ctx context.Context, query string) (string, error)
 func (r *Runner) query(ctx context.Context, q string) (string, error) {
 	if r.QueryFn != nil {
 		return r.QueryFn(ctx, q)
+	}
+	if r.Shell == nil {
+		return "", fmt.Errorf("no shell channel bound")
 	}
 	return r.Shell.Query(ctx, q)
 }
@@ -96,7 +99,7 @@ func (r *Runner) probeColumns(ctx context.Context) []string {
 		table = "users"
 	}
 	for _, c := range enum.CommonColumns() {
-		q := fmt.Sprintf("SELECT COUNT(%s) FROM %s", c, table)
+		q := fmt.Sprintf("SELECT COUNT(%s) FROM %s", enum.QuoteIdent(r.DBMS, c), enum.QuoteIdent(r.DBMS, table))
 		if _, err := r.query(ctx, q); err == nil {
 			found = append(found, c)
 		}

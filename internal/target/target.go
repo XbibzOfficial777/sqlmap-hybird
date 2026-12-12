@@ -61,18 +61,30 @@ func ParseWithDelims(raw, method, postData, cookie, only, skip, paramDel, cookie
 	if u.Scheme == "" {
 		u.Scheme = "https"
 	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("invalid URL %q: scheme %q is not http/https", raw, u.Scheme)
+	}
 	if u.Host == "" {
 		return nil, fmt.Errorf("invalid URL %q: missing host", raw)
+	}
+	switch strings.ToUpper(method) {
+	case "", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
+	default:
+		return nil, fmt.Errorf("unsupported method %q", method)
 	}
 	t := &Target{
 		Raw: raw, Scheme: u.Scheme, Host: u.Host, Path: u.EscapedPath(),
 		Query: splitPairs(u.RawQuery, paramDel), Method: strings.ToUpper(method),
-		Base: u.Scheme + "://" + u.Host,
+		Base: baseOf(u),
 	}
 	if t.Path == "" {
 		t.Path = "/"
 	}
 	if postData != "" {
+		if trimmed := strings.TrimSpace(postData); strings.HasPrefix(trimmed, "{") ||
+			strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "<") {
+			return nil, fmt.Errorf("request body looks like JSON/XML, which is not supported as injection points yet; pass urlencoded data")
+		}
 		if pv := splitPairs(postData, paramDel); len(pv) > 0 {
 			t.Post = pv
 			if t.Method == "" || t.Method == "GET" {
@@ -110,6 +122,14 @@ func ParseWithDelims(raw, method, postData, cookie, only, skip, paramDel, cookie
 	return t, nil
 }
 
+func baseOf(u *url.URL) string {
+	base := u.Scheme + "://"
+	if u.User != nil {
+		base += u.User.String() + "@"
+	}
+	return base + u.Host
+}
+
 // splitPairs splits "a=1<b>c=2" with an explicit delimiter, URL-decoding both
 // sides the way url.ParseQuery does.
 func splitPairs(raw, delim string) url.Values {
@@ -122,10 +142,7 @@ func splitPairs(raw, delim string) url.Values {
 		if pair == "" {
 			continue
 		}
-		k, v, ok := strings.Cut(pair, "=")
-		if !ok {
-			continue
-		}
+		k, v, _ := strings.Cut(pair, "=") // flag params (?debug) keep an empty value
 		if dk, err := url.QueryUnescape(k); err == nil {
 			k = dk
 		}
@@ -202,10 +219,20 @@ func (t *Target) URL() string {
 	return t.Base + t.Path + "?" + t.Query.Encode()
 }
 
-// BodyWith returns the POST body with `p` set to value.
-func (t *Target) BodyWith(p Point, value string) string {
+// Body is the untouched POST body.
+func (t *Target) Body() string {
 	if t.Post == nil {
 		return ""
+	}
+	return t.Post.Encode()
+}
+
+// BodyWith returns the POST body with `p` set to value. Only a POST point
+// mutates the body: injecting a GET/COOKIE parameter that happens to share
+// a name with a POST field must not blank that field.
+func (t *Target) BodyWith(p Point, value string) string {
+	if p.Location != "POST" {
+		return t.Body()
 	}
 	q := url.Values{}
 	for k, vs := range t.Post {
@@ -224,7 +251,7 @@ func (t *Target) CookieWith(p Point, base string, value string) string {
 		part = strings.TrimSpace(part)
 		k, _, ok := strings.Cut(part, "=")
 		if ok && strings.TrimSpace(k) == p.Name {
-			out = append(out, k+"="+value)
+			out = append(out, k+"="+cookieEscape(value))
 			found = true
 			continue
 		}
@@ -233,9 +260,25 @@ func (t *Target) CookieWith(p Point, base string, value string) string {
 		}
 	}
 	if !found {
-		out = append(out, p.Name+"="+value)
+		out = append(out, p.Name+"="+cookieEscape(value))
 	}
 	return strings.Join(out, "; ")
+}
+
+// cookieEscape percent-encodes only the bytes that would break the Cookie
+// header itself (; and whitespace). SQL syntax stays raw: most servers do
+// not URL-decode cookie values, so full encoding would hide the payload.
+func cookieEscape(v string) string {
+	var b strings.Builder
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case ';', ' ', '\t', '\r', '\n', '"', ',':
+			fmt.Fprintf(&b, "%%%02X", v[i])
+		default:
+			b.WriteByte(v[i])
+		}
+	}
+	return b.String()
 }
 
 // Request renders (url, body, cookie, extraHeaders) for one mutated parameter.
@@ -244,9 +287,9 @@ func (t *Target) Request(p Point, value, cookieHeader string) (string, string, s
 	case "POST":
 		return t.URL(), t.BodyWith(p, value), cookieHeader
 	case "COOKIE":
-		return t.URL(), t.BodyWith(p, t.Post.Get(p.Name)), t.CookieWith(p, cookieHeader, value)
+		return t.URL(), t.Body(), t.CookieWith(p, cookieHeader, value)
 	default:
-		return t.URLWith(p, value), t.BodyWith(p, ""), cookieHeader
+		return t.URLWith(p, value), t.Body(), cookieHeader
 	}
 }
 
@@ -254,7 +297,7 @@ func (t *Target) Request(p Point, value, cookieHeader string) (string, string, s
 // pollution (--hpp) does: a backend that joins duplicate parameters then sees
 // the injected expression twice and evaluates it.
 func Duplicate(rawURL, body, name, value string) (string, string) {
-	pair := url.QueryEscape(name) + "=" + url.QueryEscape(value)
+	pair := url.QueryEscape(name) + "=" + cookieEscape(value)
 	if body != "" {
 		return rawURL, body + "&" + pair
 	}
@@ -298,11 +341,17 @@ func (t *Target) FilterParams(testParam, paramFilter, skip string, skipStatic bo
 		name, want, hasVal := strings.Cut(paramFilter, "=")
 		kept := t.Points[:0]
 		for _, p := range t.Points {
-			if !strings.EqualFold(p.Name, strings.TrimSpace(name)) {
+			if strings.EqualFold(p.Name, strings.TrimSpace(name)) &&
+				(!hasVal || strings.Contains(p.Value, want)) {
 				kept = append(kept, p)
-				continue
 			}
-			if !hasVal || strings.Contains(p.Value, want) {
+		}
+		t.Points = kept
+	}
+	if deny := set(skip); len(deny) > 0 {
+		kept := t.Points[:0]
+		for _, p := range t.Points {
+			if !deny[p.Name] {
 				kept = append(kept, p)
 			}
 		}
@@ -330,11 +379,17 @@ func looksStatic(p Point) bool {
 	if v == "" || v == "0" || strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
 		return true
 	}
-	// A long run of hex or base64 characters is a session id, not an operand.
-	if len(v) >= 16 && isSymmetricAlphabet(v, "0123456789abcdefABCDEF") {
+	// A long numeric id is an operand, not a token.
+	if isSymmetricAlphabet(v, "0123456789") {
+		return false
+	}
+	// A long hex/base64 blob is a session id, not an operand. The floors are
+	// high so ordinary slugs and short hashes stay testable.
+	if len(v) >= 32 && isSymmetricAlphabet(v, "0123456789abcdefABCDEF") {
 		return true
 	}
-	if len(v) >= 24 && isSymmetricAlphabet(v, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/=-_") {
+	if len(v) >= 32 && strings.ContainsAny(v, "+/=") &&
+		isSymmetricAlphabet(v, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/=") {
 		return true
 	}
 	return false
