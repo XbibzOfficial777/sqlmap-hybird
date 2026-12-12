@@ -29,7 +29,7 @@ still parses and reports why instead of being rejected).
 | `--google-dork` | `-g` | string | googleDork | ✅ wired |
 | `--config-file` | `-c` | string | configFile | ✅ wired |
 | `--method` | — | string | method | ✅ wired |
-| `--data` | `-d` | string | data | ✅ wired |
+| `--data` | — | string | data | ✅ wired |
 | `--param-del` | — | string | paramDel | ✅ wired |
 | `--cookie` | — | string | cookie | ✅ wired |
 | `--cookie-del` | — | string | cookieDel | ✅ wired |
@@ -99,7 +99,7 @@ still parses and reports why instead of being rejected).
 | `--no-escape` | — | bool | noEscape | ✅ wired |
 | `--prefix` | — | string | prefix | ✅ wired |
 | `--suffix` | — | string | suffix | ✅ wired |
-| `--tamper` | `-t` | string | tamper | ✅ wired |
+| `--tamper` | — | string | tamper | ✅ wired |
 | `--level` | — | string | level | ✅ wired |
 | `--risk` | — | string | risk | ✅ wired |
 | `--string` | — | string | string | ✅ wired |
@@ -203,7 +203,7 @@ still parses and reports why instead of being rejected).
 | `--google-page` | — | string | googlePage | ✅ wired |
 | `--har-file` | — | string | harFile | ✅ wired |
 | `--hex-convert` | — | bool | hexConvert | ✅ wired |
-| `--output-dir` | `-o` | string | outputDir | ✅ wired |
+| `--output-dir` | — | string | outputDir | ✅ wired |
 | `--parse-errors` | — | bool | parseErrors | ✅ wired |
 | `--postprocess` | — | string | postprocess | ✅ wired |
 | `--preprocess` | — | string | preprocess | ✅ wired |

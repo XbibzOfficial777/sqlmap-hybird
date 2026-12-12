@@ -212,9 +212,24 @@ func apiOsGate(files []string) []string {
 	if src == "" {
 		return []string{"internal/api/server.go not readable"}
 	}
-	for _, flag := range []string{`"os-cmd"`, `"os-shell"`, `"i-am-authorized"`} {
-		if !strings.Contains(src, flag) {
-			return []string{fmt.Sprintf("API no longer rejects %s — command execution became reachable over HTTP", flag)}
+	// The API uses an allowlist: anything not named there is refused. The
+	// invariant is that the allowlist exists and never names an
+	// acknowledgement-gated or local-code option. (The old denylist check
+	// looked for the forbidden names in the file, which is exactly the
+	// shape that let "os-cmd=id" smuggle past it.)
+	i := strings.Index(src, "allowedOptions")
+	if i < 0 {
+		return []string{"API option allowlist is gone — command execution may be reachable over HTTP"}
+	}
+	block := src[i:]
+	if j := strings.Index(block, "\n}"); j >= 0 {
+		block = block[:j]
+	}
+	for _, flag := range []string{`"os-cmd"`, `"os-shell"`, `"os-pwn"`, `"i-am-authorized"`,
+		`"preprocess"`, `"postprocess"`, `"eval-code"`, `"request-file"`, `"output-dir"`,
+		`"server"`, `"api-key"`} {
+		if strings.Contains(block, flag+":") {
+			return []string{fmt.Sprintf("API allowlist names %s — command execution became reachable over HTTP", flag)}
 		}
 	}
 	if !strings.Contains(src, "403") {
