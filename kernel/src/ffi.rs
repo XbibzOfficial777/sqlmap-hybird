@@ -5,8 +5,9 @@
 //!    [`xk_free`]. Never `free()` it from Go.
 //!  * A returned pointer is always valid UTF-8 JSON. Errors are encoded as
 //!    `{"error":"..."}` so a single code path handles both cases.
-//!  * No function panics across the boundary (`panic = "abort"` + catch_unwind
-//!    guards on the entry points that touch user input).
+//!  * `panic = "abort"`: a kernel panic aborts the host process, so entry
+//!    points must validate user input (depth/length caps, checked
+//!    arithmetic) instead of relying on unwinding across the boundary.
 
 use std::os::raw::c_char;
 
@@ -22,6 +23,7 @@ pub type HttpCb = extern "C" fn(
     resp_len: *mut usize,
 ) -> i32;
 
+#[repr(C)]
 pub struct Ctx {
     /// `None` when the host passed a NULL function pointer (C can, Rust cannot).
     pub events: Option<EventCb>,
@@ -59,24 +61,43 @@ impl Ctx {
             &mut out,
             &mut out_len,
         );
-        if rc != 0 || out.is_null() {
+        // Ownership contract: the host allocates `out` with malloc (e.g.
+        // C.CString) and Rust frees it with the C allocator — never with
+        // xk_free, which only frees Rust CString allocations.
+        let s = if out.is_null() {
+            None
+        } else {
+            Some(unsafe {
+                String::from_utf8_lossy(std::slice::from_raw_parts(out as *const u8, out_len))
+                    .into_owned()
+            })
+        };
+        if !out.is_null() {
+            unsafe { c_free(out as *mut std::os::raw::c_void) };
+        }
+        if rc != 0 {
             return None;
         }
-        let s = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(out as *const u8, out_len))
-                .into_owned()
-        };
-        unsafe { xk_free(out) };
-        Some(s)
+        s
     }
 }
 
-/// Convert a Rust string into a caller-owned heap buffer.
+extern "C" {
+    #[link_name = "free"]
+    fn c_free(p: *mut std::os::raw::c_void);
+}
+
+/// Convert a Rust string into a caller-owned heap buffer. CString::into_raw
+/// pairs exactly with CString::from_raw in xk_free; the previous boxed-slice
+/// scheme reconstructed the allocation by scanning for the first NUL, which
+/// is UB if the payload ever contains an interior NUL.
 pub fn to_ret(s: String) -> *mut c_char {
-    let mut b = s.into_bytes();
-    b.push(0);
-    let boxed = b.into_boxed_slice();
-    Box::into_raw(boxed) as *mut c_char
+    match std::ffi::CString::new(s) {
+        Ok(cs) => cs.into_raw(),
+        Err(_) => std::ffi::CString::new("{\"error\":\"kernel produced invalid output\"}")
+            .unwrap()
+            .into_raw(),
+    }
 }
 
 /// # Safety
@@ -88,10 +109,11 @@ pub unsafe extern "C" fn xk_free(p: *mut c_char) {
     if p.is_null() {
         return;
     }
-    // Recover the exact allocation (Vec<u8> with the extra NUL byte).
-    let mut len = 0usize;
-    while *p.add(len) != 0 {
-        len += 1;
-    }
-    drop(Vec::from_raw_parts(p as *mut u8, len + 1, len + 1));
+    drop(std::ffi::CString::from_raw(p));
 }
+
+const _: () = {
+    assert!(std::mem::offset_of!(Ctx, events) == 0);
+    assert!(std::mem::offset_of!(Ctx, http) == std::mem::size_of::<usize>());
+    assert!(std::mem::offset_of!(Ctx, ud) == 2 * std::mem::size_of::<usize>());
+};

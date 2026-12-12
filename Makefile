@@ -18,7 +18,7 @@ kernel:
 	@echo "==> rust kernel ($(GOOS)/$(GOARCH))"
 	cd $(KERNEL_DIR) && cargo build --release
 	install -d $(NATIVE)
-	cp $(KERNEL_DIR)/target/release/libxqlmap_kernel.a $(NATIVE)/
+	cp "$${CARGO_TARGET_DIR:-$(KERNEL_DIR)/target}/release/libxqlmap_kernel.a" $(NATIVE)/
 
 ## build: kernel + orchestrator -> bin/xqlmap
 build: kernel

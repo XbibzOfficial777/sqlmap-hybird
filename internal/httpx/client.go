@@ -79,6 +79,7 @@ type Client struct {
 	hops     *hopCounter
 	limiter  chan struct{}
 	lastReq  time.Time
+	nextSlot time.Time
 	reqs     int64
 	errs     int64
 	safeTick int64
@@ -285,13 +286,25 @@ func (c *Client) pace(ctx context.Context) error {
 	if c.opts.DelayMS <= 0 {
 		return nil
 	}
-	c.limiter <- struct{}{}
+	select {
+	case c.limiter <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	defer func() { <-c.limiter }()
 	gap := time.Duration(c.opts.DelayMS) * time.Millisecond
+	// Reserve the slot before waiting: releasing the limiter and then
+	// sleeping let every queued goroutine compute the same wait from the
+	// same lastReq and fire in a burst.
 	c.mu.Lock()
-	wait := gap - time.Since(c.lastReq)
+	now := time.Now()
+	slot := c.nextSlot
+	if slot.Before(now) {
+		slot = now
+	}
+	c.nextSlot = slot.Add(gap)
 	c.mu.Unlock()
-	if wait > 0 {
+	if wait := time.Until(slot); wait > 0 {
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
@@ -311,8 +324,16 @@ func (c *Client) Do(ctx context.Context, method, rawURL string, body string, ext
 	attempts := c.opts.Retries + 1
 	for a := 0; a < attempts; a++ {
 		if a > 0 {
-			backoff := time.Duration(150*(1<<uint(a-1))) * time.Millisecond
+			// Cap the exponential: retries may be 20, and uncapped
+			// 150ms*2^19 is ~22 hours of sleep that looks exactly like a hang.
+			shift := a - 1
+			if shift > 5 {
+				shift = 5
+			}
+			backoff := time.Duration(150*(1<<uint(shift))) * time.Millisecond
+			c.mu.Lock()
 			backoff += time.Duration(c.rng.Intn(120)) * time.Millisecond
+			c.mu.Unlock()
 			select {
 			case <-time.After(backoff):
 			case <-ctx.Done():
@@ -354,8 +375,10 @@ func (c *Client) Do(ctx context.Context, method, rawURL string, body string, ext
 			return resp
 		}
 		lastErr = err
-		// Rate limits deserve the server's own hint.
-		if ra, ok := err.(retryAfter); ok && ra.d > 0 {
+		// Rate limits deserve the server's own hint — but only when another
+		// attempt will actually use the wait. Sleeping after the final
+		// attempt just delays the error report.
+		if ra, ok := err.(retryAfter); ok && ra.d > 0 && a < attempts-1 {
 			select {
 			case <-time.After(ra.d):
 			case <-ctx.Done():
@@ -376,12 +399,21 @@ func (c *Client) Do(ctx context.Context, method, rawURL string, body string, ext
 			break
 		}
 	}
-	return &Response{URL: rawURL, Err: lastErr, Elapsed: time.Since(start)}
+	out := &Response{URL: rawURL, Err: lastErr, Elapsed: time.Since(start)}
+	if ra, ok := lastErr.(retryAfter); ok {
+		out.Status = ra.status
+	}
+	return out
 }
 
-type retryAfter struct{ d time.Duration }
+type retryAfter struct {
+	d      time.Duration
+	status int
+}
 
-func (r retryAfter) Error() string { return "rate limited" }
+func (r retryAfter) Error() string {
+	return fmt.Sprintf("rate limited (HTTP %d, retry after %s)", r.status, r.d)
+}
 
 // record hands one exchange to the recorder, if any.
 func (c *Client) record(method, rawURL, body string, extra map[string]string, r *Response) {
@@ -570,16 +602,23 @@ func (c *Client) once(ctx context.Context, method, rawURL, body string, extra ma
 		_ = resp.Body.Close()
 		if user, pass, ok := strings.Cut(c.opts.AuthCred, ":"); ok {
 			if hdr := digestAuthHeader(challenge, user, pass, method, rawURL); hdr != "" {
-				req.Header.Set("Authorization", hdr)
-				if r2, err2 := c.hc.Do(req); err2 == nil {
-					resp = r2
+				// The first attempt consumed req.Body; reusing the same
+				// request sends an empty POST. Clone and reset the body.
+				req2 := req.Clone(ctx)
+				if req.GetBody != nil {
+					if b, berr := req.GetBody(); berr == nil {
+						req2.Body = b
+					}
+				}
+				req2.Header.Set("Authorization", hdr)
+				if r2, err2 := c.hc.Do(req2); err2 == nil {
+					resp, err = r2, nil
 				}
 			}
 		}
 	}
 	if err != nil {
-		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() {
+		if isResponseTimeout(ctx, err) {
 			return &Response{URL: rawURL, Err: err, Delayed: true}, err
 		}
 		return nil, err
@@ -587,9 +626,9 @@ func (c *Client) once(ctx context.Context, method, rawURL, body string, extra ma
 	defer resp.Body.Close()
 	if resp.StatusCode == 429 || resp.StatusCode == 503 {
 		if v := resp.Header.Get("Retry-After"); v != "" {
-			var secs int
-			if _, e := fmt.Sscanf(v, "%d", &secs); e == nil && secs > 0 && secs < 60 {
-				return nil, retryAfter{d: time.Duration(secs) * time.Second}
+			if d, ok := parseRetryAfter(v, time.Now()); ok {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+				return nil, retryAfter{d: d, status: resp.StatusCode}
 			}
 		}
 	}
@@ -622,6 +661,51 @@ func (c *Client) once(ctx context.Context, method, rawURL, body string, extra ma
 		r.Redirect = loc
 	}
 	return r, nil
+}
+
+// parseRetryAfter accepts delta-seconds or an HTTP-date and caps the wait at
+// 60s: a server asking for an hour must not stall a scan for an hour, but
+// its 429 must still surface as rate limiting, not as a normal response.
+func parseRetryAfter(v string, now time.Time) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	var secs int
+	if _, e := fmt.Sscanf(v, "%d", &secs); e == nil && secs > 0 {
+		d := time.Duration(secs) * time.Second
+		if d > 60*time.Second {
+			d = 60 * time.Second
+		}
+		return d, true
+	}
+	if when, e := http.ParseTime(v); e == nil {
+		d := when.Sub(now)
+		if d <= 0 {
+			return 0, false
+		}
+		if d > 60*time.Second {
+			d = 60 * time.Second
+		}
+		return d, true
+	}
+	return 0, false
+}
+
+// isResponseTimeout distinguishes "the server took too long to answer" (the
+// time-based signal) from dial/TLS failures and caller cancellation, which
+// say nothing about the payload.
+func isResponseTimeout(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var ne net.Error
+	if !errors.As(err, &ne) || !ne.Timeout() {
+		return false
+	}
+	s := err.Error()
+	if strings.Contains(s, "dial tcp") || strings.Contains(s, "dial udp") ||
+		strings.Contains(s, "TLS handshake") {
+		return false
+	}
+	return true
 }
 
 func hashBytes(b []byte) uint64 {

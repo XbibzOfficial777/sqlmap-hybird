@@ -196,3 +196,58 @@ func TestOptionsRejectCommandExecution(t *testing.T) {
 		}
 	}
 }
+
+func TestOptionAllowlistBlocksEscalationSmuggling(t *testing.T) {
+	ts := newTestServer("")
+	defer ts.Close()
+	id := createTask(t, ts, "")
+	for _, body := range []map[string]any{
+		{"os-cmd=id": true, "i-am-authorized=true": true},
+		{"os-cmd": "id"},
+		{"os_cmd": "id"},
+		{"preprocess": "/bin/sh"},
+		{"eval-code": "import os"},
+		{"request-file": "/etc/passwd"},
+		{"output-dir": "/tmp/x"},
+		{"server": "0.0.0.0:8775"},
+		{"api-key": "x"},
+		{"--url": "http://127.0.0.1/?id=1"},
+	} {
+		if code, resp := req(t, ts, "POST", "/task/"+id+"/option", "", body); code != 403 {
+			t.Fatalf("option %v: got %d (%v), want 403", body, code, resp)
+		}
+	}
+	// Allowlisted options still work, and successive POSTs merge.
+	if code, _ := req(t, ts, "POST", "/task/"+id+"/option", "", map[string]any{"url": "http://127.0.0.1:9/p?id=1"}); code != 200 {
+		t.Fatalf("url option: %d", code)
+	}
+	if code, _ := req(t, ts, "POST", "/task/"+id+"/option", "", map[string]any{"level": 3.0}); code != 200 {
+		t.Fatalf("level option: %d", code)
+	}
+	_, resp := req(t, ts, "GET", "/task/"+id+"/option", "", nil)
+	opts, _ := resp["options"].(map[string]any)
+	if opts["URL"] != "http://127.0.0.1:9/p?id=1" {
+		t.Fatalf("merge lost url: %v", opts["URL"])
+	}
+}
+
+func TestMutationsRequirePost(t *testing.T) {
+	ts := newTestServer("")
+	defer ts.Close()
+	id := createTask(t, ts, "")
+	for _, path := range []string{"/task/" + id + "/start", "/task/" + id + "/stop", "/task/new"} {
+		if code, _ := req(t, ts, "GET", path, "", nil); code != 405 {
+			t.Fatalf("GET %s: got %d, want 405", path, code)
+		}
+	}
+}
+
+func TestServeRefusesNonLoopbackWithoutKey(t *testing.T) {
+	s := New("", 1, logx.New(logx.Critical, true, 0))
+	if err := s.Serve(t.Context(), "0.0.0.0:0"); err == nil {
+		t.Fatal("non-loopback bind without key must be refused")
+	}
+	if err := s.Serve(t.Context(), "127.evil.example:8775"); err == nil {
+		t.Fatal("lookalike loopback hostname must be refused")
+	}
+}

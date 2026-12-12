@@ -150,11 +150,16 @@ func TestApplyStopsAtFirstFailingNonProbeStep(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected the apply to fail")
 	}
-	// the failing step must not be in the applied list (nothing to undo)
+	// A client-side failure does not prove the CREATE did not run
+	// server-side, so its undo must be queued for cleanup.
+	queued := false
 	for _, st := range applied {
-		if strings.Contains(st.SQL, "sys_exec") && strings.HasPrefix(strings.ToUpper(st.SQL), "CREATE") {
-			t.Fatal("a failed step was recorded as applied")
+		if strings.Contains(st.SQL, "sys_exec") && st.Undo != nil {
+			queued = true
 		}
+	}
+	if !queued {
+		t.Fatal("failed step with an undo was not queued for cleanup")
 	}
 }
 
@@ -222,5 +227,21 @@ func TestNeedsWritesClassification(t *testing.T) {
 	}
 	if NeedsWrites(probe) {
 		t.Error("a nil plan needs no writes")
+	}
+}
+
+func TestApplyNilPlanDoesNotPanic(t *testing.T) {
+	e := newEngine(t, opts(nil))
+	if _, err := e.Apply(context.Background(), nil); err == nil {
+		t.Fatal("nil plan must error, not panic or succeed")
+	}
+}
+
+func TestSelectTransportForUsesProvenTechnique(t *testing.T) {
+	if tr, canWrite := SelectTransportFor("boolean-based blind"); tr != "blind" || canWrite {
+		t.Fatalf("boolean finding -> %s/%v, want blind/false", tr, canWrite)
+	}
+	if tr, canWrite := SelectTransportFor("stacked queries"); tr != "stacked" || !canWrite {
+		t.Fatalf("stacked finding -> %s/%v, want stacked/true", tr, canWrite)
 	}
 }

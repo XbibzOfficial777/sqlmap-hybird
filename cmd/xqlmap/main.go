@@ -361,9 +361,8 @@ func doServe(l *logx.Logger, o *cli.Options) int {
 		l.Critf("--server needs host:port, e.g. 127.0.0.1:8775")
 		return exitUsage
 	}
-	if o.APIKey == "" && !strings.HasPrefix(o.Serve, "127.") && !strings.HasPrefix(o.Serve, "localhost") {
-		l.Warnf("API bound to a non-loopback address without --api-key: anyone on the network can drive it")
-	}
+	// Loopback enforcement without a key lives in api.Serve (a prefix
+	// check here was spoofable by 127.evil.example).
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	interruptHook = cancel
@@ -381,7 +380,14 @@ func printSummary(l *logx.Logger, rep *scan.Report, d time.Duration) {
 	if len(rep.Findings) == 0 {
 		l.Warnf("no injectable parameters confirmed in %s", humanDur(d))
 	} else {
-		l.Critf("%d injectable parameter(s) confirmed", len(rep.Findings))
+		// Findings are per technique; parameters are per point. Reporting
+		// the finding count as parameters double-counts one point proven
+		// by two techniques.
+		points := map[string]bool{}
+		for _, f := range rep.Findings {
+			points[f.URL+"|"+f.Location+"|"+f.Param] = true
+		}
+		l.Critf("%d injectable parameter(s) confirmed (%d finding(s))", len(points), len(rep.Findings))
 	}
 	for _, f := range rep.Findings {
 		fmt.Fprintf(l.Out, "  %-22s %-8s %-10s %s\n", f.Technique, f.Location, f.Param, f.URL)

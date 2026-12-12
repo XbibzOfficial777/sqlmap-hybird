@@ -6,6 +6,7 @@ package waf
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/xqlmap/xqlmap/internal/httpx"
@@ -26,22 +27,25 @@ func Detect(ctx context.Context, h *httpx.Client, l *logx.Logger, baseURL string
 	}
 	resps = append(resps, kernel.Response{URL: r.URL, Status: r.Status, Headers: r.Headers, Body: string(r.Body)})
 
-	// Active provocation: a deliberately hostile query string.
+	// Active provocation: a deliberately hostile query string, added as a
+	// real parameter (string concatenation let a #fragment swallow it, and
+	// mixing an XSS payload in made block attribution ambiguous).
 	probe := baseURL
-	sep := "?"
-	if strings.Contains(baseURL, "?") {
-		sep = "&"
+	if u, err := url.Parse(baseURL); err == nil {
+		q := u.Query()
+		q.Set("xqlmap_probe", "' OR 1=1-- -")
+		u.RawQuery = q.Encode()
+		u.Fragment = ""
+		probe = u.String()
 	}
-	probe += sep + "xqlmap_probe=%27%20OR%201%3D1--%20%3Cscript%3Ealert(1)%3C/script%3E"
 	pr := h.Get(ctx, probe)
 	if pr.Err == nil && pr.Status != 0 {
 		resps = append(resps, kernel.Response{URL: pr.URL, Status: pr.Status, Headers: pr.Headers, Body: string(pr.Body)})
 	}
 
-	// 20, not 40: the kernel's smallest honest hit is a single body string (45)
-	// or a single header (55), so this only filters noise — the old floor threw
-	// away real evidence such as akamai's "reference #" wording.
-	res, err := kernel.WAFingerprint(resps, 20)
+	// 40: a lone vendor header (35) is CDN presence, not proof of a WAF;
+	// header+body or a body signature clears the floor.
+	res, err := kernel.WAFingerprint(resps, 40)
 	if err != nil {
 		return nil, err
 	}
@@ -97,21 +101,21 @@ func passiveHeaderVendor(resps []kernel.Response) string {
 		{"x-iinfo", "", "Imperva Incapsula"},
 		{"x-sucuri-id", "", "Sucuri CloudProxy"},
 		{"server", "sucuri", "Sucuri CloudProxy"},
-		{"x-amz-cf-id", "", "AWS CloudFront"},
 		{"x-amzn-waf-action", "", "AWS WAF"},
-		{"server", "awselb", "AWS Elastic Load Balancer"},
 		{"server", "barracuda", "Barracuda"},
 		{"x-cdn", "incapsula", "Imperva Incapsula"},
-		{"x-powered-by-plesk", "", "Plesk"},
+		// CloudFront / ELB / Plesk headers prove a CDN, load balancer or
+		// hosting panel — not a WAF — so they are deliberately absent.
 	}
-	for _, r := range resps {
-		for k, v := range r.Headers {
-			lk, lv := strings.ToLower(k), strings.ToLower(v)
-			for _, rule := range rules {
-				if lk != rule.hdr {
+	// Rules outer, responses inner: map iteration order must not decide
+	// which vendor gets named when several headers match.
+	for _, rule := range rules {
+		for _, r := range resps {
+			for k, v := range r.Headers {
+				if strings.ToLower(k) != rule.hdr {
 					continue
 				}
-				if rule.needle == "" || strings.Contains(lv, rule.needle) {
+				if rule.needle == "" || strings.Contains(strings.ToLower(v), rule.needle) {
 					return rule.name
 				}
 			}
@@ -123,27 +127,28 @@ func passiveHeaderVendor(resps []kernel.Response) string {
 // blockBehaviour reports the first concrete sign that the hostile probe was
 // rejected rather than evaluated.
 func blockBehaviour(resps []kernel.Response) string {
-	for _, r := range resps {
-		switch r.Status {
+	// Differential only: a baseline that already answers 403 (auth wall,
+	// geo block, broken vhost) is not evidence the probe was blocked.
+	if len(resps) < 2 {
+		return ""
+	}
+	baseline, probe := resps[0], resps[len(resps)-1]
+	blocked := func(status int) bool {
+		switch status {
 		case 403, 406, 418, 429, 503:
-			return fmt.Sprintf("status %d on a hostile probe", r.Status)
+			return true
 		}
-		for k, v := range r.Headers {
-			lk, lv := strings.ToLower(k), strings.ToLower(v)
-			switch {
-			case lk == "server" && (strings.Contains(lv, "cloudflare") || strings.Contains(lv, "akamai") ||
-				strings.Contains(lv, "sucuri") || strings.Contains(lv, "imperva")):
-				return fmt.Sprintf("%s edge header", v)
-			case strings.Contains(lv, "cloudflare") && (strings.Contains(lk, "cf-") || strings.Contains(lv, "cf-ray")):
-				return "cloudflare ray header"
-			}
-		}
+		return false
+	}
+	if blocked(probe.Status) && !blocked(baseline.Status) {
+		return fmt.Sprintf("baseline %d, hostile probe %d", baseline.Status, probe.Status)
 	}
 	return ""
 }
 
-// ChainFor returns the tamper chain to use given a WAF verdict and any
-// user-supplied chain (user chain always wins, appended after the WAF chain).
+// ChainFor returns the tamper chain to use given a WAF verdict. A
+// user-supplied chain always wins outright; otherwise the WAF's suggested
+// bypass chain is used.
 func ChainFor(res *kernel.WAFResult, user []string) []string {
 	if len(user) > 0 {
 		return user

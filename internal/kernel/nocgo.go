@@ -7,7 +7,13 @@ package kernel
 
 import "errors"
 
-var errNoCgo = errors.New("xqlmap was built without cgo: the Rust kernel is unavailable (rebuild with CGO_ENABLED=1)")
+// ErrUnavailable is returned by every stub in a no-cgo build.
+var ErrUnavailable = errors.New("xqlmap was built without cgo: the Rust kernel is unavailable (rebuild with CGO_ENABLED=1)")
+
+var errNoCgo = ErrUnavailable
+
+// Available reports whether the Rust kernel is linked in.
+func Available() bool { return false }
 
 type Event struct {
 	Type    string   `json:"type"`
@@ -21,9 +27,11 @@ var ErrTrue = errors.New("oracle: true")
 
 type Handler func(Event) error
 type TamperRule struct {
-	Name, Desc    string
-	Strength, Ops int
-	Precondition  string
+	Name         string `json:"name"`
+	Desc         string `json:"desc"`
+	Strength     int    `json:"strength"`
+	Precondition string `json:"precondition"`
+	Ops          int    `json:"ops"`
 }
 type Response struct {
 	URL     string            `json:"url"`

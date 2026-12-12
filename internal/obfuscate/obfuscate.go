@@ -10,6 +10,7 @@ package obfuscate
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/xqlmap/xqlmap/internal/kernel"
 )
@@ -24,8 +25,23 @@ type Strategy struct {
 
 // Engine applies an ordered strategy chain.
 type Engine struct {
+	mu    sync.RWMutex
 	DBMS  string
 	names []string
+}
+
+// SetDBMS updates the dialect after fingerprinting; strategies that are
+// dialect-specific (versioned comments are MySQL-only) gate on it.
+func (e *Engine) SetDBMS(dbms string) {
+	e.mu.Lock()
+	e.DBMS = strings.ToLower(dbms)
+	e.mu.Unlock()
+}
+
+func (e *Engine) dbms() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.DBMS
 }
 
 // New builds an engine for a dialect and a chain of strategy names.
@@ -67,11 +83,14 @@ var alias = map[string]string{
 func Strategies() []Strategy {
 	noop := func(s, _ string) (string, error) { return s, nil }
 	_ = noop
-	mk := func(name, caseMode string, spaces bool, style string, versioned bool, hex, split bool, strength int) Strategy {
+	mk := func(name, caseMode string, spaces bool, style string, versioned bool, hex, split, collapse bool, strength int) Strategy {
 		return Strategy{
 			Name:     name,
 			Strength: strength,
 			Apply: func(sql, dbms string) (string, error) {
+				if versioned && dbms != "" && dbms != "mysql" && dbms != "mariadb" {
+					return "", fmt.Errorf("struct:versioned is MySQL-only, target dialect is %s", dbms)
+				}
 				// `space` strategies move a normalised copy of the payload, so
 				// they also collapse whitespace first — otherwise a payload
 				// containing a newline keeps it and nothing is rewritten.
@@ -84,7 +103,7 @@ func Strategies() []Strategy {
 					HexStrings:       hex,
 					SplitStrings:     split,
 					DBMS:             dbms,
-					CollapseWS:       spaces,
+					CollapseWS:       spaces || collapse,
 				})
 				if err != nil {
 					return "", err
@@ -94,16 +113,16 @@ func Strategies() []Strategy {
 		}
 	}
 	return []Strategy{
-		mk(NameCaseRandom, "random", false, "", false, false, false, 2),
-		mk(NameCaseUpper, "upper", false, "", false, false, false, 1),
-		mk(NameCaseLower, "lower", false, "", false, false, false, 1),
-		mk(NameSpaceComment, "", true, "block", false, false, false, 3),
-		mk(NameSpaceHash, "", true, "hash", false, false, false, 4),
-		mk(NameSpaceDash, "", true, "dash", false, false, false, 4),
-		mk(NameVersioned, "random", true, "block", true, false, false, 6),
-		mk(NameHexStrings, "", false, "", false, true, false, 5),
-		mk(NameSplitStrings, "", false, "", false, false, true, 5),
-		mk(NameCollapse, "", false, "", false, false, false, 1),
+		mk(NameCaseRandom, "random", false, "", false, false, false, false, 2),
+		mk(NameCaseUpper, "upper", false, "", false, false, false, false, 1),
+		mk(NameCaseLower, "lower", false, "", false, false, false, false, 1),
+		mk(NameSpaceComment, "", true, "block", false, false, false, false, 3),
+		mk(NameSpaceHash, "", true, "hash", false, false, false, false, 4),
+		mk(NameSpaceDash, "", true, "dash", false, false, false, false, 4),
+		mk(NameVersioned, "random", true, "block", true, false, false, false, 6),
+		mk(NameHexStrings, "", false, "", false, true, false, false, 5),
+		mk(NameSplitStrings, "", false, "", false, false, true, false, 5),
+		mk(NameCollapse, "", false, "", false, false, false, true, 1),
 	}
 }
 
@@ -140,8 +159,11 @@ func IsStructural(name string) bool {
 func (e *Engine) Apply(sql string) (string, error) {
 	cur := sql
 	for _, n := range e.names {
-		fn, ok := lookup(n, e.DBMS)
+		fn, ok := lookup(n, e.dbms())
 		if !ok {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(n)), "struct:") {
+				return cur, fmt.Errorf("unknown structural strategy %q", n)
+			}
 			continue // classic tamper name: handled by the caller
 		}
 		next, err := fn(cur)
@@ -156,7 +178,7 @@ func (e *Engine) Apply(sql string) (string, error) {
 // Split separates structural strategy names from classic tamper names.
 func Split(chain []string) (structural, classic []string) {
 	for _, n := range chain {
-		if IsStructural(n) {
+		if IsStructural(n) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(n)), "struct:") {
 			structural = append(structural, n)
 		} else {
 			classic = append(classic, n)

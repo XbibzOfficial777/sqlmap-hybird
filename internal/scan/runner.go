@@ -245,18 +245,34 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		rep.Stats["rps"] = float64(reqs) / (float64(rep.DurationMS)/1000.0 + 0.001)
 	}()
 
+	// formBodies carries the POST body each discovered form (or HAR entry)
+	// needs. Without it such a target degrades to a bare URL with no
+	// parameters to test.
+	var formBodies map[string]formRequest
+
 	targets := r.Opts.Targets()
 	if r.Opts.BulkErr != nil {
 		return nil, r.Opts.BulkErr
 	}
 	// --har-file: a recorded browser session is a target list.
 	if har := r.Opts.Raw["har-file"]; har != "" {
-		urls, err := target.URLsFromHAR(har)
+		entries, err := target.EntriesFromHAR(har)
 		if err != nil {
 			return nil, err
 		}
-		targets = append(targets, urls...)
-		r.Log.Debugf("har file %s: %d target(s)", har, len(urls))
+		for _, e := range entries {
+			targets = append(targets, e.URL)
+			if e.Body != "" {
+				if formBodies == nil {
+					formBodies = map[string]formRequest{}
+				}
+				formBodies[e.URL] = formRequest{Method: e.Method, Body: e.Body}
+			}
+			if e.Cookie != "" && r.Opts.Cookie == "" {
+				r.Opts.Cookie = e.Cookie
+			}
+		}
+		r.Log.Debugf("har file %s: %d target(s)", har, len(entries))
 	}
 	// -r/--request-file describes the whole request (method, body, headers,
 	// cookies), so it replaces the individual -u/-d/-H/-C flags instead of
@@ -384,10 +400,6 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 		})
 	}
 
-	// formBodies carries the POST body each discovered form needs. Without it a
-	// form target degrades to a bare URL, which has no parameters to test.
-	var formBodies map[string]formRequest
-
 	// --forms: a page with no query string hides its injection points in a form,
 	// so the forms are discovered and become targets of their own.
 	if truthyOpt(r.Opts.Raw["forms"]) {
@@ -449,7 +461,7 @@ func (r *Runner) Run(ctx context.Context, sessionID string) (*Report, error) {
 
 	// ---- stage 3: detection on every candidate
 	eng := detect.New(r.Log, r.HTTP, r.Opts)
-	eng.Chain = chain
+	eng.SetChain(chain) // split struct:* from classic; raw assignment broke mixed chains
 	eng.BaseCtx = ctx
 	eng.Hooks = httpx.HookFunc(httpx.Preprocess)
 	// The payload-encoding flags are resolved once, here, so every technique sees
@@ -776,7 +788,7 @@ func (r *Runner) runCommand(ctx context.Context, best detect.Finding) error {
 		r.Opts.Authorized = true
 	}
 
-	transport, canWrite := osx.SelectTransport(r.Opts)
+	transport, canWrite := osx.SelectTransportFor(best.Technique)
 	eng, err := osx.New(r.Log, r.Opts, t, best, r.stdout())
 	if err != nil {
 		return err

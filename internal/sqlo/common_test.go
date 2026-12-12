@@ -16,7 +16,7 @@ func fakeChannel(t *testing.T) QueryFunc {
 		switch {
 		case strings.Contains(q, "FROM users") || strings.Contains(q, "users("):
 			return "3", nil
-		case strings.HasPrefix(q, "SELECT COUNT(id)"):
+		case strings.HasPrefix(q, "SELECT COUNT(`id`)"):
 			return "3", nil
 		case strings.Contains(q, "FROM orders"):
 			return "", errors.New("1146: table doesn't exist")

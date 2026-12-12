@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -59,6 +60,17 @@ func (d *Discoverer) excluded(raw string) bool {
 		if ok, _ := path.Match(p, low); ok || strings.Contains(low, p) {
 			return true
 		}
+		// Globs are written against paths ("*/admin/*"); matching them
+		// against the whole URL never fires because of the scheme/host.
+		if u, err := url.Parse(raw); err == nil {
+			pq := strings.ToLower(u.Path)
+			if u.RawQuery != "" {
+				pq += "?" + strings.ToLower(u.RawQuery)
+			}
+			if ok, _ := path.Match(p, pq); ok {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -87,8 +99,16 @@ func (d *Discoverer) Run(ctx context.Context, seeds []string) ([]Result, map[str
 			d.Log.Debugf("wayback %s: %v", u.Host, err)
 			continue
 		}
-		stats["wayback_"+u.Host] = len(cdx)
-		raw = append(raw, cdx...)
+		kept := cdx[:0]
+		for _, c := range cdx {
+			cu, err := url.Parse(c)
+			if err != nil || !strings.EqualFold(cu.Host, u.Host) || d.excluded(c) {
+				continue // CDX is not scope-checked by the archive
+			}
+			kept = append(kept, c)
+		}
+		stats["wayback_"+u.Host] = len(kept)
+		raw = append(raw, kept...)
 	}
 
 	// 2) Live crawl — DOM + inline scripts + sitemap-ish links.
@@ -97,6 +117,17 @@ func (d *Discoverer) Run(ctx context.Context, seeds []string) ([]Result, map[str
 			live := d.crawl(ctx, seed, d.Depth)
 			raw = append(raw, live...)
 		}
+	}
+	{
+		seenRaw := map[string]bool{}
+		deduped := raw[:0]
+		for _, r := range raw {
+			if !seenRaw[r] {
+				seenRaw[r] = true
+				deduped = append(deduped, r)
+			}
+		}
+		raw = deduped
 	}
 	stats["raw_urls"] = len(raw)
 
@@ -127,7 +158,7 @@ var cdxLine = regexp.MustCompile(`(?m)^https?://[^\s]+$`)
 func (d *Discoverer) wayback(ctx context.Context, host string) ([]string, error) {
 	q := fmt.Sprintf(
 		"https://web.archive.org/cdx/search/cdx?url=%s/*&output=txt&fl=original&collapse=urlkey&filter=original:.*%%3F.*&limit=%d",
-		host, d.MaxURLs)
+		url.QueryEscape(host), d.MaxURLs)
 	req, err := http.NewRequestWithContext(ctx, "GET", q, nil)
 	if err != nil {
 		return nil, err
@@ -157,87 +188,132 @@ var (
 
 // crawl walks same-host pages up to `depth`, mining URLs from HTML and JS.
 func (d *Discoverer) crawl(ctx context.Context, seed string, depth int) []string {
-	seen := map[string]bool{}
-	var out []string
-	queue := []string{seed}
 	base, err := url.Parse(seed)
-	if err != nil {
+	if err != nil || base.Host == "" {
 		return nil
 	}
-	mu := sync.Mutex{}
-	var muSeen sync.Mutex
+	// Redirects must stay on the seed host: following one off-host turns
+	// discovery into an SSRF-shaped fetch of wherever the target points.
+	client := *d.HTTP
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !strings.EqualFold(req.URL.Host, base.Host) {
+			return http.ErrUseLastResponse
+		}
+		if len(via) >= 10 {
+			return fmt.Errorf("too many redirects")
+		}
+		return nil
+	}
+	maxFetch := d.MaxURLs
+	if maxFetch <= 0 {
+		maxFetch = 2000
+	}
+	seen := map[string]bool{}
+	outSeen := map[string]bool{}
+	var out []string
+	queue := []string{seed}
+	fetched := 0
 
-	for lvl := 0; lvl < depth && len(queue) > 0; lvl++ {
-		var next []string
+	for lvl := 0; lvl < depth && len(queue) > 0 && fetched < maxFetch; lvl++ {
+		type pageLinks struct{ found []string }
+		results := make(chan pageLinks, len(queue))
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, 8)
+		batch := 0
 		for _, u := range queue {
-			if u == "" || seen[u] || d.excluded(u) {
+			if u == "" || seen[u] || d.excluded(u) || fetched+batch >= maxFetch {
 				continue
 			}
 			seen[u] = true
+			batch++
 			wg.Add(1)
 			sem <- struct{}{}
 			go func(u string) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				body, ctype, err := d.fetch(ctx, u)
-				if err != nil || !strings.Contains(ctype, "html") && !strings.Contains(ctype, "javascript") {
+				body, ctype, final, err := d.fetch(ctx, &client, u)
+				if err != nil || !minable(ctype) {
+					results <- pageLinks{}
 					return
 				}
+				pageBase, perr := url.Parse(final)
+				if perr != nil {
+					pageBase = base
+				}
 				var found []string
-				for _, m := range reHref.FindAllStringSubmatch(body, -1) {
-					if abs := resolve(base, m[1]); abs != "" && !d.excluded(abs) {
+				collect := func(ref string) {
+					if abs := resolve(pageBase, html.UnescapeString(ref)); abs != "" && !d.excluded(abs) {
 						found = append(found, abs)
 					}
+				}
+				for _, m := range reHref.FindAllStringSubmatch(body, -1) {
+					collect(m[1])
 				}
 				for _, m := range reJSURL.FindAllStringSubmatch(body, -1) {
-					if abs := resolve(base, m[1]); abs != "" && !d.excluded(abs) {
-						found = append(found, abs)
-					}
+					collect(m[1])
 				}
 				for _, m := range reFetch.FindAllStringSubmatch(body, -1) {
-					if abs := resolve(base, m[1]); abs != "" && !d.excluded(abs) {
-						found = append(found, abs)
-					}
+					collect(m[1])
 				}
-				mu.Lock()
-				for _, f := range found {
-					if reParam.MatchString(f) {
-						out = append(out, f)
-					}
-					muSeen.Lock()
-					if !seen[f] {
-						next = append(next, f)
-					}
-					muSeen.Unlock()
-				}
-				mu.Unlock()
+				results <- pageLinks{found}
 			}(u)
 		}
 		wg.Wait()
+		close(results)
+		fetched += batch
+		var next []string
+		for r := range results {
+			for _, f := range r.found {
+				if reParam.MatchString(f) && !outSeen[f] {
+					outSeen[f] = true
+					out = append(out, f)
+				}
+				if !seen[f] {
+					next = append(next, f)
+				}
+			}
+		}
 		d.Log.Debugf("crawl level %d: %d links found", lvl, len(next))
 		queue = next
-		if lvl == depth-1 {
-			break
-		}
 	}
 	return out
 }
 
-func (d *Discoverer) fetch(ctx context.Context, u string) (string, string, error) {
+// minable reports whether a content type can carry links worth mining.
+// An absent type is mined (many small apps omit it); binary types are not.
+func minable(ctype string) bool {
+	if ctype == "" {
+		return true
+	}
+	ct := strings.ToLower(ctype)
+	for _, ok := range []string{"html", "javascript", "ecmascript", "json", "xml", "text/"} {
+		if strings.Contains(ct, ok) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Discoverer) fetch(ctx context.Context, client *http.Client, u string) (string, string, string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 	if err != nil {
-		return "", "", err
+		return "", "", u, err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; xqlmap-spider/3.1)")
-	resp, err := d.HTTP.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", err
+		return "", "", u, err
 	}
 	defer resp.Body.Close()
+	final := u
+	if resp.Request != nil && resp.Request.URL != nil {
+		final = resp.Request.URL.String()
+	}
+	if resp.StatusCode >= 400 {
+		return "", "", final, fmt.Errorf("status %d", resp.StatusCode)
+	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	return string(b), resp.Header.Get("Content-Type"), err
+	return string(b), resp.Header.Get("Content-Type"), final, err
 }
 
 func resolve(base *url.URL, ref string) string {
@@ -250,7 +326,7 @@ func resolve(base *url.URL, ref string) string {
 		return ""
 	}
 	abs := base.ResolveReference(r)
-	if abs.Host != base.Host || (abs.Scheme != "http" && abs.Scheme != "https") {
+	if !strings.EqualFold(abs.Host, base.Host) || (abs.Scheme != "http" && abs.Scheme != "https") {
 		return ""
 	}
 	abs.Fragment = ""

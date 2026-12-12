@@ -337,7 +337,7 @@ fn payloads_use_dialect_delay_functions() {
     let pg = payloads::generate("postgresql", 1, 4);
     assert!(pg.iter().any(|p| p.sql.contains("pg_sleep(4)")));
     let ms = payloads::generate("mssql", 1, 4);
-    assert!(ms.iter().any(|p| p.sql.contains("WAITFOR DELAY '0:0:4'")));
+    assert!(ms.iter().any(|p| p.sql.contains("WAITFOR DELAY '0:00:04'")));
     let ora = payloads::generate("oracle", 1, 4);
     assert!(ora
         .iter()

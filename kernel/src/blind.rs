@@ -44,7 +44,7 @@ fn default_alphabet() -> Vec<u8> {
     for c in b"0123456789" {
         a.push(*c);
     }
-    for c in b" _-.@:/$!#%&()*+,;<=>?[]^`{|}~'\"\\" {
+    for c in b"\t\n\r _-.@:/$!#%&()*+,;<=>?[]^`{|}~'\"\\" {
         a.push(*c);
     }
     a.sort_unstable();
@@ -70,6 +70,126 @@ where
         }
     }
     alphabet.get(lo).copied()
+}
+
+fn normalize_alphabet(a: Option<&String>) -> Vec<u8> {
+    match a {
+        Some(a) if !a.is_empty() => {
+            let mut v = a.as_bytes().to_vec();
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
+        _ => default_alphabet(),
+    }
+}
+
+pub struct Extracted {
+    pub value: String,
+    pub queries: u32,
+    /// A clean end-of-value was observed (existence probe false).
+    pub terminated: bool,
+    /// The oracle aborted/errored mid-extraction.
+    pub aborted: bool,
+    /// A character exists but is outside the alphabet; value is partial.
+    pub outside_alphabet: bool,
+}
+
+/// Core extraction loop shared by xk_blind_extract and xk_blind_cells.
+///
+/// Termination is explicit: before bisecting a position we ask whether a
+/// character exists there at all (`code > 0`). Without that probe, the
+/// terminator (code 0, or a newline below the old alphabet minimum) bisected
+/// to the smallest alphabet character and values came back padded with
+/// spaces to max_len at confidence 1.0. After bisecting we verify equality,
+/// so a character outside the alphabet is reported instead of silently
+/// mapped to its neighbour.
+fn extract(
+    c: &Ctx,
+    template: &str,
+    index: usize,
+    max_len: usize,
+    alphabet: &[u8],
+    kind: &str,
+) -> Extracted {
+    let mut out = String::new();
+    let mut queries = 0u32;
+    let mut terminated = false;
+    let mut aborted = false;
+    let mut outside = false;
+    let probe = |pos: usize, op: &str, code: u32, queries: &mut u32| -> Option<bool> {
+        *queries += 1;
+        let payload = template
+            .replace("{i}", &(index + pos + 1).to_string())
+            .replace("{op}", op)
+            .replace("{ch}", &code.to_string());
+        let ev = json!({
+            "type": "oracle", "kind": kind, "stage": pos,
+            "op": op, "ch": code, "payload": payload,
+        })
+        .to_string();
+        match c.emit_code(&ev) {
+            1 => Some(true),
+            0 => Some(false),
+            _ => None,
+        }
+    };
+    for pos in 0..max_len {
+        match probe(pos, ">", 0, &mut queries) {
+            Some(false) => {
+                terminated = true;
+                break;
+            }
+            Some(true) => {}
+            None => {
+                aborted = true;
+                break;
+            }
+        }
+        let mut budget = 0u32;
+        let ch = bisect(
+            alphabet,
+            |mid| {
+                let mut dummy = 0u32;
+                probe(pos, "<=", alphabet[mid] as u32, &mut dummy)
+            },
+            &mut budget,
+        );
+        queries += budget;
+        let b = match ch {
+            Some(b) => b,
+            None => {
+                // Either the oracle aborted or the code is above the whole
+                // alphabet; distinguish with one equality probe at the top.
+                aborted = true;
+                break;
+            }
+        };
+        match probe(pos, "=", b as u32, &mut queries) {
+            Some(true) => {}
+            Some(false) => {
+                outside = true;
+                break;
+            }
+            None => {
+                aborted = true;
+                break;
+            }
+        }
+        out.push(b as char);
+        if out.ends_with("--END--") {
+            out.truncate(out.len() - 7);
+            terminated = true;
+            break;
+        }
+    }
+    Extracted {
+        value: out,
+        queries,
+        terminated,
+        aborted,
+        outside_alphabet: outside,
+    }
 }
 
 /// Extract up to `max_len` characters. `render(i, cmp, ch) -> payload` is
@@ -113,74 +233,36 @@ pub unsafe extern "C" fn xk_blind_extract(ctx: *mut Ctx, input: *const c_char) -
         Err(e) => return to_ret(json!({"error": format!("bad json: {}", e)}).to_string()),
     };
     let start = Instant::now();
-    let alphabet = match &i.alphabet {
-        Some(a) if !a.is_empty() => a.as_bytes().to_vec(),
-        _ => default_alphabet(),
-    };
+    let alphabet = normalize_alphabet(i.alphabet.as_ref());
     let index = i.index.unwrap_or(0);
-    let max_len = i.max_len.unwrap_or(64).min(4096);
-    let mut out = String::new();
-    let mut queries = 0u32;
-    let mut confidence_hits = 0u32;
-
-    'outer: for pos in 0..max_len {
-        let mut budget = 0u32;
-        let rendered = |_cmp_idx: usize, op: &str, code: u32| {
-            i.template
-                .replace("{i}", &(index + pos + 1).to_string())
-                .replace("{op}", op)
-                .replace("{ch}", &code.to_string())
-        };
-        let ch = bisect(
-            &alphabet,
-            |mid| {
-                let code = alphabet[mid] as u32;
-                let ev = json!({
-                    "type": "oracle",
-                    "kind": "blind",
-                    "stage": pos,
-                    "op": "<=",
-                    "ch": code,
-                    "payload": rendered(mid, "<=", code),
-                })
-                .to_string();
-                // The host answers synchronously through the callback return:
-                // 1 = predicate true, 0 = false, anything else = error/abort.
-                match c.emit_code(&ev) {
-                    1 => Some(true),
-                    0 => Some(false),
-                    _ => None,
-                }
-            },
-            &mut budget,
-        );
-        queries += budget;
-        match ch {
-            Some(b) => {
-                confidence_hits += 1;
-                out.push(b as char);
-                if out.ends_with("--END--") {
-                    out.truncate(out.len() - 7);
-                    break 'outer;
-                }
-                if b == 0 {
-                    break 'outer;
-                }
-            }
-            None => break 'outer,
-        }
+    if index > 1_000_000 {
+        return to_ret(json!({"error": "index out of range"}).to_string());
     }
-    let res = BlindResult {
-        value: out,
-        queries,
-        elapsed_ms: start.elapsed().as_millis(),
-        confidence: if max_len == 0 {
-            0.0
-        } else {
-            confidence_hits as f64 / max_len as f64
-        },
+    let max_len = i.max_len.unwrap_or(64).min(4096);
+    let ex = extract(c, &i.template, index, max_len, &alphabet, "blind");
+    let confidence = if ex.terminated {
+        1.0
+    } else if ex.value.is_empty() {
+        0.0
+    } else {
+        // Partial extraction: credit the characters proven, not max_len.
+        ex.value.len() as f64 / (ex.value.len() + 1) as f64
     };
-    to_ret(json!({"result": res, "algorithm": "bisection-adaptive"}).to_string())
+    let res = BlindResult {
+        value: ex.value,
+        queries: ex.queries,
+        elapsed_ms: start.elapsed().as_millis(),
+        confidence,
+    };
+    to_ret(
+        json!({
+            "result": res, "algorithm": "bisection-adaptive",
+            "terminated": ex.terminated, "aborted": ex.aborted,
+            "outside_alphabet": ex.outside_alphabet,
+            "truncated": !ex.terminated,
+        })
+        .to_string(),
+    )
 }
 
 /// `xk_blind_cells(ctx, json)` — extract a multi-cell result from an oracle.
@@ -225,54 +307,17 @@ pub unsafe extern "C" fn xk_blind_cells(ctx: *mut Ctx, input: *const c_char) -> 
         Err(e) => return to_ret(json!({"error": format!("bad json: {}", e)}).to_string()),
     };
     let start = std::time::Instant::now();
-    let alphabet = match &i.alphabet {
-        Some(a) if !a.is_empty() => {
-            let mut v = a.as_bytes().to_vec();
-            v.sort_unstable();
-            v.dedup();
-            v
-        }
-        _ => default_alphabet(),
-    };
-    let mut raw = String::new();
-    let mut queries = 0u32;
-    'outer: for pos in 0..i.max_len {
-        let mut budget = 0u32;
-        let ch = bisect(
-            &alphabet,
-            |mid| {
-                let code = alphabet[mid] as u32;
-                let ev = json!({
-                    "type": "oracle",
-                    "kind": "cell",
-                    "stage": pos,
-                    "op": "<=",
-                    "ch": code,
-                    "payload": i
-                        .template
-                        .replace("{i}", &(pos + 1).to_string())
-                        .replace("{op}", "<=")
-                        .replace("{ch}", &code.to_string()),
-                })
-                .to_string();
-                match c.emit_code(&ev) {
-                    1 => Some(true),
-                    0 => Some(false),
-                    _ => None,
-                }
-            },
-            &mut budget,
-        );
-        queries += budget;
-        match ch {
-            Some(0) => break 'outer,
-            Some(b) => raw.push(b as char),
-            None => break 'outer,
-        }
-    }
+    let alphabet = normalize_alphabet(i.alphabet.as_ref());
+    let max_len = i.max_len.min(4096);
+    let ex = extract(c, &i.template, 0, max_len, &alphabet, "cell");
+    let raw = ex.value;
     let rows: Vec<String> = raw
         .split('\n')
-        .map(|r| r.trim_end_matches('\u{0}').to_string())
+        .map(|r| {
+            r.trim_end_matches('\u{0}')
+                .trim_end_matches('\r')
+                .to_string()
+        })
         .filter(|r| !r.is_empty())
         .collect();
     to_ret(
@@ -280,8 +325,11 @@ pub unsafe extern "C" fn xk_blind_cells(ctx: *mut Ctx, input: *const c_char) -> 
             "raw": raw,
             "rows": rows,
             "cells": rows.join("\n"),
-            "queries": queries,
+            "queries": ex.queries,
             "elapsed_ms": start.elapsed().as_millis(),
+            "terminated": ex.terminated, "aborted": ex.aborted,
+            "outside_alphabet": ex.outside_alphabet,
+            "truncated": !ex.terminated,
         })
         .to_string(),
     )

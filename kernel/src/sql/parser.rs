@@ -114,10 +114,23 @@ pub struct Select {
 pub struct Parser {
     toks: Vec<Token>,
     pos: usize,
+    depth: usize,
+    nodes: usize,
 }
+
+/// Recursion and tree-size caps. Without them, deeply nested input
+/// (`SELECT (((...1...)))`, `NOT NOT NOT ...`, a 100k-term AND chain)
+/// overflowed the stack — with panic=abort that kills the host process,
+/// not just the parse.
+const MAX_DEPTH: usize = 200;
+const MAX_NODES: usize = 4000;
+const MAX_SQL_LEN: usize = 1_000_000;
 
 /// Parse one statement. Returns a descriptive error for unsupported input.
 pub fn parse(sql: &str) -> Result<Statement, String> {
+    if sql.len() > MAX_SQL_LEN {
+        return Err("statement too large".into());
+    }
     let toks: Vec<Token> = lex(sql)
         .into_iter()
         .filter(|t| t.kind != Kind::Whitespace && t.kind != Kind::Comment)
@@ -125,8 +138,20 @@ pub fn parse(sql: &str) -> Result<Statement, String> {
     if toks.is_empty() || toks[0].kind == Kind::Eof {
         return Err("empty statement".into());
     }
-    let mut p = Parser { toks, pos: 0 };
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        depth: 0,
+        nodes: 0,
+    };
     let st = p.statement()?;
+    // Trailing garbage is an error, not silently ignored: accepting
+    // `SELECT 1; DROP TABLE t` as a clean SELECT misleads every caller
+    // that rewrites based on the parse.
+    p.eat_punct(";");
+    if !p.at_end() {
+        return Err(format!("unexpected trailing input: {}", p.peek().text));
+    }
     Ok(st)
 }
 
@@ -177,6 +202,18 @@ impl Parser {
         t.kind == Kind::Eof || (t.kind == Kind::Punct && t.text == ";")
     }
 
+    fn enter(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        self.nodes += 1;
+        if self.depth > MAX_DEPTH || self.nodes > MAX_NODES {
+            return Err("statement too deeply nested".into());
+        }
+        Ok(())
+    }
+    fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
     fn statement(&mut self) -> Result<Statement, String> {
         if self.is_kw("SELECT") || self.is_kw("WITH") {
             let s = self.select()?;
@@ -199,11 +236,25 @@ impl Parser {
         ) {
             return Err(format!("unsupported statement start: {}", self.peek().text));
         }
-        let sql: String = self.toks.iter().map(|t| t.text.clone()).collect();
+        let sql: String = self
+            .toks
+            .iter()
+            .filter(|t| t.kind != Kind::Eof)
+            .map(|t| t.text.clone())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.pos = self.toks.len();
         Ok(Statement::Other { head, sql })
     }
 
     fn select(&mut self) -> Result<Select, String> {
+        self.enter()?;
+        let r = self.select_inner();
+        self.leave();
+        r
+    }
+
+    fn select_inner(&mut self) -> Result<Select, String> {
         // optional WITH ... (we do not model CTEs; skip to SELECT)
         if self.eat_kw("WITH") {
             while !self.at_end() && !self.is_kw("SELECT") {
@@ -365,8 +416,19 @@ impl Parser {
 
     /// Precedence-climbing expression parser.
     fn expr(&mut self, min_prec: u8) -> Result<Expr, String> {
+        self.enter()?;
+        let r = self.expr_inner(min_prec);
+        self.leave();
+        r
+    }
+
+    fn expr_inner(&mut self, min_prec: u8) -> Result<Expr, String> {
         let mut lhs = self.unary()?;
         while let Some((op, prec)) = self.binop() {
+            self.nodes += 1;
+            if self.nodes > MAX_NODES {
+                return Err("statement too deeply nested".into());
+            }
             if prec < min_prec {
                 break;
             }
@@ -375,6 +437,9 @@ impl Parser {
                 self.bump(); // NOT
             }
             self.bump(); // operator keyword/op
+            if op == "IS NOT" {
+                self.bump(); // NOT
+            }
             match op.as_str() {
                 "BETWEEN" | "NOT BETWEEN" => {
                     let low = self.expr(prec + 1)?;
@@ -468,8 +533,8 @@ impl Parser {
         let t = self.peek();
         if t.kind == Kind::Keyword {
             let u = t.upper();
-            let next_not = self.peek_at(1).kind == Kind::Keyword
-                && self.peek_at(1).text.eq_ignore_ascii_case("NOT");
+            let next_is_negatable = self.peek_at(1).kind == Kind::Keyword
+                && matches!(self.peek_at(1).upper().as_str(), "IN" | "LIKE" | "BETWEEN");
             match u.as_str() {
                 "OR" => return Some(("OR".into(), 1)),
                 "AND" => return Some(("AND".into(), 2)),
@@ -484,7 +549,7 @@ impl Parser {
                     }
                     return Some(("IS".into(), 4));
                 }
-                "NOT" if next_not => {
+                "NOT" if next_is_negatable => {
                     let n2 = self.peek_at(1).upper();
                     return Some((format!("NOT {}", n2), 4));
                 }
@@ -501,6 +566,11 @@ impl Parser {
                 "<=" => "<=",
                 ">=" => ">=",
                 "||" => "||",
+                "+" => return Some(("+".into(), 5)),
+                "-" => return Some(("-".into(), 5)),
+                "*" => return Some(("*".into(), 6)),
+                "/" => return Some(("/".into(), 6)),
+                "%" => return Some(("%".into(), 6)),
                 _ => return None,
             };
             return Some((op.to_string(), 3));
@@ -509,6 +579,13 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Expr, String> {
+        self.enter()?;
+        let r = self.unary_inner();
+        self.leave();
+        r
+    }
+
+    fn unary_inner(&mut self) -> Result<Expr, String> {
         if self.is_kw("NOT") {
             self.bump();
             let e = self.unary()?;

@@ -39,6 +39,9 @@ func Build(dbms string, risk, delaySecs int) (*Set, error) {
 // For renders the payloads of one family against an original value.
 // `columns` is used for UNION payloads ({n} → NULL,NULL,...).
 func (s *Set) For(family, value string, columns int) []kernel.GeneratedPayload {
+	if s == nil {
+		return nil
+	}
 	var out []kernel.GeneratedPayload
 	for _, p := range s.Payloads {
 		if !strings.EqualFold(p.Family, family) {
@@ -67,8 +70,16 @@ func render(tpl, value string, columns int) string {
 	return s
 }
 
-// Union renders a UNION payload that carries a marker in column `idx`.
+// Union renders a UNION payload that carries a marker in column `idx`, in a
+// single-quoted context. Prefer UnionBoundary: a numeric parameter needs no
+// quote, and forcing one (`1' UNION ...`) is a syntax error that used to make
+// UNION detection report a false negative on every numeric injection point.
 func Union(value string, columns int, idx int, marker string) string {
+	return UnionBoundary(value, TagFor("single-quote"), columns, idx, marker)
+}
+
+// UnionBoundary renders a UNION payload for an explicit boundary.
+func UnionBoundary(value string, b Boundary, columns int, idx int, marker string) string {
 	cols := make([]string, columns)
 	for i := range cols {
 		if i == idx {
@@ -77,11 +88,15 @@ func Union(value string, columns int, idx int, marker string) string {
 			cols[i] = "NULL"
 		}
 	}
-	return fmt.Sprintf("%s' UNION SELECT %s-- -", value, strings.Join(cols, ","))
+	return fmt.Sprintf("%s%s%s UNION SELECT %s%s",
+		value, b.Prefix, b.Suffix, strings.Join(cols, ","), b.CommentOrDefault())
 }
 
 // Families returns the available families in a stable order.
 func (s *Set) Families() []string {
+	if s == nil {
+		return nil
+	}
 	seen := map[string]bool{}
 	var out []string
 	for _, p := range s.Payloads {
@@ -96,6 +111,9 @@ func (s *Set) Families() []string {
 // Count reports how many payloads are available per family.
 func (s *Set) Count() map[string]int {
 	m := map[string]int{}
+	if s == nil {
+		return m
+	}
 	for _, p := range s.Payloads {
 		m[p.Family]++
 	}

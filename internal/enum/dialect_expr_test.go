@@ -70,16 +70,16 @@ func TestUnknownDBMSIsAnError(t *testing.T) {
 }
 
 func TestWindowAndQualifier(t *testing.T) {
-	if got := qualify("SQLite", "main", "users"); got != "users" {
+	if got := qualify("SQLite", "main", "users"); got != "\"users\"" {
 		t.Errorf("SQLite has no schema qualifier: %s", got)
 	}
-	if got := qualify("MySQL", "shop", "users"); got != "shop.users" {
+	if got := qualify("MySQL", "shop", "users"); got != "`shop`.`users`" {
 		t.Errorf("MySQL qualify = %s", got)
 	}
 	if got := limitClause("MSSQL", 5); !strings.Contains(got, "OFFSET 5 ROWS FETCH NEXT 1 ROWS ONLY") {
 		t.Errorf("mssql window = %s", got)
 	}
-	if got := limitClause("SQLite", 5); got != " LIMIT 1 OFFSET 5" {
+	if got := limitClause("SQLite", 5); got != " ORDER BY 1 LIMIT 1 OFFSET 5" {
 		t.Errorf("sqlite window = %s", got)
 	}
 }

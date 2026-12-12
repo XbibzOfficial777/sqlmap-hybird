@@ -85,6 +85,13 @@ type Event struct {
 // Any other non-nil error aborts the walk.
 var ErrTrue = errors.New("oracle: true")
 
+// ErrUnavailable is returned by the no-cgo stub; in a cgo build it is never
+// returned, but callers can test for it uniformly.
+var ErrUnavailable = errors.New("xqlmap was built without cgo: the Rust kernel is unavailable (rebuild with CGO_ENABLED=1)")
+
+// Available reports whether the Rust kernel is linked in.
+func Available() bool { return true }
+
 // Handler receives kernel events. Returning ErrTrue answers true for oracle
 // events; any other error cancels the walk.
 type Handler func(Event) error
@@ -117,7 +124,15 @@ func xqlmapGoEvent(ud unsafe.Pointer, ev *C.char, n C.size_t) C.int {
 	var e Event
 	e.Raw = raw
 	_ = json.Unmarshal([]byte(raw), &e)
-	switch err := h(e); {
+	err := func() (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = errors.New("oracle handler panicked")
+			}
+		}()
+		return h(e)
+	}()
+	switch {
 	case err == nil:
 		return 0
 	case errors.Is(err, ErrTrue):
@@ -142,8 +157,20 @@ func xqlmapGoHTTP(ud unsafe.Pointer, req *C.char, n C.size_t, out **C.char, outL
 // newCtx allocates the C-side context: the handler id plus both callbacks.
 func newCtx(id uintptr) (*C.xk_ctx, func()) {
 	idp := (*C.uint64_t)(C.calloc(1, C.size_t(unsafe.Sizeof(C.uint64_t(0)))))
-	*idp = C.uint64_t(id)
 	ctx := (*C.xk_ctx)(C.calloc(1, C.size_t(unsafe.Sizeof(C.xk_ctx{}))))
+	if idp == nil || ctx == nil {
+		// Out of memory: hand back a context whose handler lookup fails
+		// cleanly instead of dereferencing nil.
+		if idp != nil {
+			C.free(unsafe.Pointer(idp))
+		}
+		if ctx != nil {
+			C.free(unsafe.Pointer(ctx))
+		}
+		ctx = (*C.xk_ctx)(C.calloc(1, C.size_t(unsafe.Sizeof(C.xk_ctx{}))))
+		return ctx, func() { C.free(unsafe.Pointer(ctx)) }
+	}
+	*idp = C.uint64_t(id)
 	ctx.ud = unsafe.Pointer(idp)
 	ctx.events = unsafe.Pointer(C.xqlmapGoEvent)
 	ctx.http = nil
@@ -184,7 +211,16 @@ func run(fn func(*C.char) *C.char, payload any) ([]byte, error) {
 		return nil, errors.New("kernel returned nil")
 	}
 	defer C.xk_free(p)
-	return []byte(C.GoString(p)), nil
+	out := []byte(C.GoString(p))
+	// The kernel reports failures in-band as {"error": "..."}; several
+	// callers used to unmarshal that into a zero struct and report success.
+	var probe struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(out, &probe) == nil && probe.Error != "" {
+		return nil, errors.New(probe.Error)
+	}
+	return out, nil
 }
 
 func cstr(p *C.char) string {
